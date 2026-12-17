@@ -15,6 +15,8 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Header, Input, Static, Tree
 
+from .widgets import VimDataTable, VimTree
+
 from . import __version__, editing, exporting
 from .db import ABSENT, NOT_EXPECTED, PRESENT, PRESENT_VOICE, Database
 from .dialogs import ChoiceDialog, ConfirmDialog, ExportDialog, ImportDialog
@@ -50,12 +52,13 @@ def expand_paths(spec: str) -> list[Path]:
 class EmployeesScreen(Screen):
     BINDINGS = [
         Binding("e", "edit", "Edit"),
-        Binding("n", "new", "New"),
-        Binding("d", "delete", "Delete"),
+        Binding("o", "new", "New"),
+        Binding("D", "delete", "Delete"),
         Binding("m", "toggle_member", "Member ±"),
-        Binding("l", "link", "Link external"),
+        Binding("L", "link", "Link external"),
         Binding("t", "toggle_all", "Show all"),
         Binding("slash", "search", "Search"),
+        Binding("escape", "leave_search", show=False),
     ]
 
     show_all = False
@@ -63,7 +66,7 @@ class EmployeesScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Header()
         yield Input(placeholder="search name, matrícula, cargo…", id="search", classes="hidden")
-        yield DataTable(id="employees", cursor_type="row", zebra_stripes=True)
+        yield VimDataTable(id="employees", cursor_type="row", zebra_stripes=True)
         yield Static(id="status", classes="statusline")
         yield Footer()
 
@@ -140,6 +143,13 @@ class EmployeesScreen(Screen):
             inp.add_class("hidden")
         self.query_one(DataTable).focus()
 
+    def action_leave_search(self) -> None:
+        inp = self.query_one("#search", Input)
+        if inp.has_focus:
+            inp.value = ""
+            inp.add_class("hidden")
+            self.query_one(DataTable).focus()
+
     def action_toggle_all(self) -> None:
         self.show_all = not self.show_all
         self.refresh_table()
@@ -215,9 +225,9 @@ class EmployeesScreen(Screen):
 
 class AttendanceScreen(Screen):
     BINDINGS = [
-        Binding("j", "justify", "Justify"),
+        Binding("c", "justify", "Justify"),
         Binding("e", "edit_meeting", "Edit meeting"),
-        Binding("d", "delete_meeting", "Delete meeting"),
+        Binding("D", "delete_meeting", "Delete meeting"),
         Binding("f", "filter_absent", "Only absences"),
     ]
 
@@ -228,10 +238,10 @@ class AttendanceScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Header()
         with Horizontal():
-            yield Tree("Meetings", id="meetings")
+            yield VimTree("Meetings", id="meetings")
             with Vertical(id="detail"):
                 yield Static(id="info", classes="info")
-                yield DataTable(id="grid", zebra_stripes=True)
+                yield VimDataTable(id="grid", zebra_stripes=True)
         yield Footer()
 
     @property
@@ -288,6 +298,14 @@ class AttendanceScreen(Screen):
     def _name_width(employees) -> int:
         return min(45, max((len(e["name"]) for e in employees), default=10))
 
+    @on(VimTree.RightEdge)
+    def _to_grid(self) -> None:
+        self.query_one("#grid", DataTable).focus()
+
+    @on(VimDataTable.LeftEdge)
+    def _to_tree(self) -> None:
+        self.query_one(Tree).focus()
+
     # -- year grid ---------------------------------------------------------
 
     def show_year(self, year: int) -> None:
@@ -316,7 +334,7 @@ class AttendanceScreen(Screen):
             f"{' (only with absences)' if self.only_absent else ''}\n"
             "[b green]P[/] voz e voto · [green]V[/] apenas voz · [b red]F[/] falta · "
             "[b yellow]FER, LIC…[/] justificada · [dim]·[/] não esperado"
-            "   (Tab: grid ↔ tree · j on a cell: justify)")
+            "   (h/l: tree ↔ grid · c on a cell: justify)")
 
     # -- single meeting ---------------------------------------------------
 
@@ -462,7 +480,7 @@ class CodesScreen(Screen):
         yield Header()
         yield Static("Justification codes — press [b]e[/b] to edit the whole list in your editor.",
                      classes="info")
-        yield DataTable(id="codes", cursor_type="row", zebra_stripes=True)
+        yield VimDataTable(id="codes", cursor_type="row", zebra_stripes=True)
         yield Footer()
 
     @property

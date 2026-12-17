@@ -24,27 +24,65 @@ async def test_navigation_and_justify(tmp_path):
         await pilot.press("t")
         assert table.row_count == 4  # + external signer
 
+        # vim motions on the employee table
+        await pilot.press("j", "j")
+        assert table.cursor_coordinate.row == 2
+        await pilot.press("k")
+        assert table.cursor_coordinate.row == 1
+        await pilot.press("G")
+        assert table.cursor_coordinate.row == 3
+        await pilot.press("g")
+        assert table.cursor_coordinate.row == 0
+
+        # search: / opens it, Esc clears and returns to the table
+        await pilot.press("slash", "j", "o", "a")
+        assert table.row_count == 1
+        await pilot.press("escape")
+        assert table.has_focus and table.row_count == 4
+
         await pilot.press("2")
         await pilot.pause()
         screen = app.screen
         assert isinstance(screen, AttendanceScreen)
         assert screen.year == 2026
+        tree = screen.query_one(Tree)
         grid = screen.query_one("#grid", DataTable)
-        # put the cursor on João's cell for the meeting column
-        joao = db.find_person("João Pereira")
-        grid.move_cursor(row=grid.get_row_index(str(joao["id"])), column=2)
+        assert tree.has_focus
+
+        # j to the meeting, l into its roster, h back to the tree, k to the year
         await pilot.press("j")
         await pilot.pause()
-        assert edits and "Justification for JOÃO PEREIRA" in edits[-1]
         m = db.meetings()[0]
-        assert db.justification(m["id"], joao["id"])["code"] == "FER"
-
-        # open a meeting from the tree
-        tree = screen.query_one(Tree)
-        tree.focus()
-        await pilot.press("down")
-        await pilot.pause()
         assert screen.meeting_id == m["id"]
+        await pilot.press("l")
+        assert grid.has_focus and grid.cursor_type == "row"
+        await pilot.press("h")
+        assert tree.has_focus
+        await pilot.press("k")
+        await pilot.pause()
+        assert screen.meeting_id is None and screen.year == 2026
+
+        # h closes the year, l opens it, l again enters the year grid
+        await pilot.press("h")
+        assert not tree.cursor_node.is_expanded
+        await pilot.press("l")
+        assert tree.cursor_node.is_expanded
+        await pilot.press("l")
+        assert grid.has_focus and grid.cursor_type == "cell"
+
+        # l, l to the meeting column, j down to João, c justifies
+        joao = db.find_person("João Pereira")
+        await pilot.press("l", "l")
+        assert grid.cursor_coordinate.column == 2
+        for _ in range(grid.get_row_index(str(joao["id"]))):
+            await pilot.press("j")
+        await pilot.press("c")
+        await pilot.pause()
+        assert edits and "Justification for JOÃO PEREIRA" in edits[-1]
+        assert db.justification(m["id"], joao["id"])["code"] == "FER"
+        # h walks left, then past the first column back into the tree
+        await pilot.press("h", "h", "h")
+        assert tree.has_focus
 
         await pilot.press("3")
         await pilot.pause()
