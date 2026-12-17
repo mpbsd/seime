@@ -136,6 +136,7 @@ def render_meeting(m: dict) -> str:
     return (
         "# Edit the meeting and save. Lines starting with # are ignored.\n"
         f"council: {m.get('council') or ''}\n"
+        "# session number (empty if none)\n"
         f"number: {m.get('number') or ''}\n"
         f"year: {m.get('year') or ''}\n"
         "# ordinária / extraordinária\n"
@@ -143,6 +144,8 @@ def render_meeting(m: dict) -> str:
         "# dd/mm/aaaa\n"
         f"date: {iso_to_br(m.get('date'))}\n"
         f"process: {m.get('process') or ''}\n"
+        "# yes: members who did not sign are counted as absent\n"
+        f"count_absences: {'yes' if m.get('track_absences', 1) else 'no'}\n"
         f"notes: {m.get('notes') or ''}\n"
     )
 
@@ -151,7 +154,11 @@ def parse_meeting(text: str) -> dict:
     kv = parse_kv(text)
     out: dict = {}
     for key, value in kv.items():
-        if key in {"number", "year"}:
+        if key == "count_absences":
+            out["track_absences"] = _yes(value)
+        elif key == "number" and not value:
+            out[key] = None  # a meeting without a session number
+        elif key in {"number", "year"}:
             try:
                 out[key] = int(value)
             except ValueError as exc:

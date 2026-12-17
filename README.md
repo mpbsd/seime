@@ -81,9 +81,10 @@ Navigation follows vim everywhere: no command uses `h` `j` `k` `l`.
 | `D`              | Delete meeting (asks for confirmation)                                                   |
 | `f`              | Show only absences/justifications                                                        |
 
-Grid symbols: **P** voz e voto · **V** apenas voz · **F** falta (absence) ·
-**CODE** justified · **·** not expected (not a member, or not yet admitted /
-already gone at that date).
+Grid cells: **09:25** signed at that time (voz e voto) · **v09:25** apenas voz ·
+**13/11!** signed on another day · **F** falta (absence) · **CODE** justified ·
+**·** not expected (not a member, or not yet admitted / already gone at that
+date). The tree groups meetings by year and body (Conselho Diretor, …).
 
 | Codes         |                                                                         |
 | ---           | ---                                                                     |
@@ -101,6 +102,7 @@ seime import relatorio.pdf --kind employees
 seime export ~/frequencia.ods           # everything, one sheet per table
 seime export ~/2026.csv --what attendance --year 2026
 seime export ~/registros.csv --what records
+seime export ~/assinaturas.csv --what signatures   # every signature, date and time
 ```
 
 ## How the data is matched
@@ -110,16 +112,34 @@ seime export ~/registros.csv --what records
   inactive (from the report date on), never deleted, so their history stays.
   Only the *Servidores Lotados* table is read; rows split by a page break are
   joined.
-* **Meetings** are identified by council + number + year
-  (`sessão ordinária nº 409/2026 do Conselho Diretor…`). Both lists of a
-  meeting (voz e voto, apenas voz) go to the same meeting; the meeting date is
-  the date of the earliest signature. If the two lists disagree on
-  ordinária/extraordinária, the voz-e-voto list wins and a warning is shown.
-* **Signatures** are matched to employees by name, ignoring accents and case.
+* **Signatures** are read block by block: the text is cut at each
+  *"Documento assinado eletronicamente por"* and each block
+  (*NAME, ROLE, em dd/mm/aaaa, às hh:mm*) is parsed on its own, after the page
+  footers are removed, so one unreadable block can never take the date of the
+  next. Every signature is stored with its **date and time exactly as printed**
+  and the SEI number of its document (*Assinaturas* sheet in the export).
+* **Meetings** are identified by the SEI **process** first: the *voz e voto* and
+  *apenas voz* lists of a session share their process. A document that repeats
+  an existing session number under another process (or signed more than 3 days
+  apart) becomes a **separate meeting**, marked ⚠ in red with a warning — fix
+  its number with `e`. The meeting date is the date written in the header, or
+  else the day most signatures were made.
+* **Late signatures** — made on a day other than the meeting date — are kept
+  and shown in magenta (`13/11!` in the grid, *fora do dia* in the roster,
+  *Assinatura fora do dia* in the exports). They count as present; decide case
+  by case.
+* Lists without a session number (e.g. *Reunião da Gestão do IME*) are imported
+  as their own body in the tree, without counting absences (change it with `e`,
+  *count_absences*).
+* Names are matched to employees ignoring accents and case. **Social names**
+  (*"Nome Social registrado(a) civilmente como Nome Civil"*) are shown as the
+  social name; the civil name is used only to match the staff report.
   Signers not found in the staff report (students, people from other units)
   become *external* people; they appear when present but are never counted as
   absent. If one later shows up in a staff report under the same name, it is
-  merged automatically; otherwise use `l` to link it by hand.
+  merged automatically; otherwise use `L` to link it by hand.
+* If the two lists of a meeting disagree on ordinária/extraordinária, the voz
+  e voto list wins and a warning is shown.
 * A person is **expected** at a meeting if they are a member, were admitted
   on or before the meeting date and had not left. Everyone expected who did not
   sign is absent (`F`) unless justified.

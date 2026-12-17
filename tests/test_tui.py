@@ -49,8 +49,8 @@ async def test_navigation_and_justify(tmp_path):
         grid = screen.query_one("#grid", DataTable)
         assert tree.has_focus
 
-        # j to the meeting, l into its roster, h back to the tree, k to the year
-        await pilot.press("j")
+        # tree: year → council → meeting; j j to the meeting
+        await pilot.press("j", "j")
         await pilot.pause()
         m = db.meetings()[0]
         assert screen.meeting_id == m["id"]
@@ -58,7 +58,7 @@ async def test_navigation_and_justify(tmp_path):
         assert grid.has_focus and grid.cursor_type == "row"
         await pilot.press("h")
         assert tree.has_focus
-        await pilot.press("k")
+        await pilot.press("k", "k")
         await pilot.pause()
         assert screen.meeting_id is None and screen.year == 2026
 
@@ -69,6 +69,8 @@ async def test_navigation_and_justify(tmp_path):
         assert tree.cursor_node.is_expanded
         await pilot.press("l")
         assert grid.has_focus and grid.cursor_type == "cell"
+        assert "08:00" in str(grid.get_cell_at((grid.get_row_index(
+            str(db.find_person("Ana Maria Souza")["id"])), 2)))  # signing time in the cell
 
         # l, l to the meeting column, j down to João, c justifies
         joao = db.find_person("João Pereira")

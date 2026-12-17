@@ -35,7 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
     exp = sub.add_parser("export", help="export to .csv or .ods")
     exp.add_argument("path", help="output file (.csv or .ods)")
     exp.add_argument("--what", default="all",
-                     choices=["all", "employees", "attendance", "records", "codes"])
+                     choices=["all", "employees", "attendance", "records", "signatures", "codes"])
     exp.add_argument("--year", type=int, default=None)
 
     sub.add_parser("tui", help="open the user interface (default)")

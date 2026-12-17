@@ -4,6 +4,8 @@ from seime import editing
 from seime.db import ABSENT, PRESENT, Database
 from seime.exporting import export
 from seime.parsers import (
+    RIGHT_VOICE,
+    parse_signature_block,
     RIGHT_VOTE,
     AttendanceList,
     DocKind,
@@ -81,7 +83,7 @@ def test_export(tmp_path):
     ods = export(db, tmp_path / "x.ods")
     assert ods[0].stat().st_size > 0
     csvs = export(db, tmp_path / "x.csv")
-    assert len(csvs) == 4
+    assert len(csvs) == 5  # employees, grid, records, signatures, codes
     one = export(db, tmp_path / "e.csv", "employees")[0]
     assert one.read_text().startswith("Matrícula,Nome")
 
@@ -104,6 +106,102 @@ def test_codes_parse():
     assert renames == [("LIC", "LIC2")]
 
 
+def test_signature_block_keeps_its_own_date():
+    sig = parse_signature_block(
+        " Geane Gloria De Souza, Assistente em Administração, em 26/11/2026, às 09:25, "
+        "conforme horário oficial de Brasília")
+    assert (sig.name, sig.role, sig.signed_at) == (
+        "Geane Gloria De Souza", "Assistente em Administração", "2026-11-26T09:25")
+    # a block without date must not borrow anything: it comes back without a date
+    bad = parse_signature_block(" Fulano De Tal, Professor do Magistério Superior, conforme")
+    assert bad.name == "Fulano De Tal" and bad.signed_at is None
+
+
+def test_social_name(tmp_path):
+    sig = parse_signature_block(
+        " Júls Martins Da Conceição registrado(a) civilmente como Julia Martins Da Conceição, "
+        "Discente, em 27/02/2026, às 09:05, conforme")
+    assert sig.name == "Júls Martins Da Conceição"
+    assert sig.civil_name == "Julia Martins Da Conceição"
+    assert sig.role == "Discente" and sig.signed_at == "2026-02-27T09:05"
+    # the staff report lists the civil name: matched, and the social name is shown
+    db = Database(tmp_path / "s.db")
+    db.import_employees(EmployeeReport("IME", "2026-01-01", [
+        EmployeeRecord("3000000", "JULIA MARTINS DA CONCEICAO", unit="IME")]))
+    lst = AttendanceList("9", "P-9", RIGHT_VOTE, "ordinária", 408, 2026, "Conselho Diretor", [sig])
+    res = db.import_attendance(lst)
+    assert res.linked == 1 and res.external == 0
+    person = db.find_person("Julia Martins Da Conceição")
+    assert person["name"] == "Júls Martins Da Conceição" and person["matricula"] == "3000000"
+    db.import_employees(EmployeeReport("IME", "2026-02-01", [
+        EmployeeRecord("3000000", "JULIA MARTINS DA CONCEICAO", unit="IME")]))
+    assert db.employee(person["id"])["name"] == "Júls Martins Da Conceição"
+
+
+def _list(number, process, day, names, right=RIGHT_VOTE, sei=None):
+    return AttendanceList(sei or f"{process}-{right}", process, right, "ordinária", number, 2026,
+                          "Conselho Diretor",
+                          [Signature(n, "Professor", f"{day}T09:00") for n in names])
+
+
+def test_same_number_different_process_is_another_meeting(tmp_path):
+    db = make_db(tmp_path)
+    db.import_attendance(_list(419, "P-1", "2026-11-26", ["Ana Maria Souza"]))
+    res = db.import_attendance(_list(419, "P-2", "2026-12-10", ["João Pereira"]))
+    assert any("SEPARATE meeting" in w for w in res.warnings)
+    m419 = [m for m in db.meetings() if m["number"] == 419]
+    assert len(m419) == 2
+    by_date = {m["date"]: m["id"] for m in m419}
+    ana = db.find_person("Ana Maria Souza")["id"]
+    st = {r["employee"]["id"]: r for r in db.status(by_date["2026-12-10"])}
+    assert st[ana]["status"] == ABSENT  # Ana signed only the 26/11 list
+    # the voice-only list (no signatures) joins its meeting through the process
+    db.import_attendance(_list(419, "P-1", "2026-11-26", [], right=RIGHT_VOICE))
+    assert len([m for m in db.meetings() if m["number"] == 419]) == 2
+
+
+def test_late_signature_is_kept_and_flagged(tmp_path):
+    db = make_db(tmp_path)
+    lst = _list(420, "P-3", "2026-12-10", ["Ana Maria Souza", "João Pereira"])
+    lst.signatures[1].signed_at = "2026-12-20T18:51"
+    res = db.import_attendance(lst)
+    assert res.late == 1
+    m = next(m for m in db.meetings() if m["number"] == 420)
+    assert m["date"] == "2026-12-10"
+    st = {r["employee"]["name"]: r for r in db.status(m["id"])}
+    assert st["JOÃO PEREIRA"]["late"] and st["JOÃO PEREIRA"]["signed_at"] == "2026-12-20T18:51"
+    sig = db.signatures(m["id"])
+    assert [s["signed_at"] for s in sig] == ["2026-12-10T09:00", "2026-12-20T18:51"]
+
+
+def test_migration_from_v1(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    c = sqlite3.connect(path)
+    c.executescript("""
+        CREATE TABLE meetings (id INTEGER PRIMARY KEY, council TEXT NOT NULL DEFAULT '',
+            number INTEGER NOT NULL, year INTEGER NOT NULL, session_type TEXT DEFAULT '',
+            date TEXT, process TEXT, notes TEXT DEFAULT '', UNIQUE (council, number, year));
+        CREATE TABLE documents (sei TEXT PRIMARY KEY,
+            meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+            right_kind TEXT NOT NULL, path TEXT, signatures INTEGER, imported_at TEXT);
+        CREATE TABLE attendance (
+            meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+            employee_id INTEGER NOT NULL, right_kind TEXT NOT NULL, role TEXT DEFAULT '',
+            signed_at TEXT, sei TEXT, PRIMARY KEY (meeting_id, employee_id));
+        INSERT INTO meetings VALUES (1, 'Conselho Diretor', 419, 2026, 'ordinária',
+            '2026-11-26', 'P-1', '');
+        INSERT INTO documents VALUES ('111', 1, 'voz_voto', NULL, 0, NULL);""")
+    c.commit()
+    c.close()
+    db = Database(path)
+    assert db.meeting(1)["track_absences"] == 1
+    fk = db.conn.execute("SELECT sql FROM sqlite_master WHERE name='attendance'").fetchone()[0]
+    assert "meetings_v" not in fk and not db.conn.execute("PRAGMA foreign_key_check").fetchall()
+    db.import_attendance(_list(419, "P-2", "2026-12-10", ["Ana Maria Souza"]))
+    assert len(db.meetings()) == 2
+
+
 # ---------------------------------------------------------- real samples
 
 def test_parse_real_employees(employees_pdf):
@@ -123,6 +221,26 @@ def test_parse_real_attendance(attendance_pdfs, employees_pdf, tmp_path):
     for p in attendance_pdfs:
         assert detect_kind(p) == DocKind.ATTENDANCE
         lst = parse_attendance(p)
-        assert lst.number and lst.year
+        assert lst.year and (lst.number or not lst.track_absences)
+        assert all(s.signed_at for s in lst.signatures)  # every signature has date and time
         db.import_attendance(lst, str(p))
     assert db.meetings()
+
+
+def test_real_duplicate_419(attendance_pdfs, employees_pdf, tmp_path):
+    """SEI 6663495 (26/11) and 6718817 (10/12) both say nº 419/2026."""
+    names = {p.name[:11] for p in attendance_pdfs}
+    if not {"SEI_6663495", "SEI_6718817"} <= names:
+        import pytest
+        pytest.skip("the two 419 lists are not in the samples")
+    db = Database(tmp_path / "419.db")
+    db.import_employees(parse_employees(employees_pdf))
+    for p in attendance_pdfs:
+        db.import_attendance(parse_attendance(p), str(p))
+    m419 = {m["date"]: m for m in db.meetings(2026) if m["number"] == 419}
+    assert set(m419) == {"2026-11-26", "2026-12-10"}
+    geane = db.find_person("Geane Gloria De Souza")["id"]
+    st26 = {r["employee"]["id"]: r for r in db.status(m419["2026-11-26"]["id"])}
+    st10 = {r["employee"]["id"]: r for r in db.status(m419["2026-12-10"]["id"])}
+    assert st26[geane]["signed_at"] == "2026-11-26T09:25"
+    assert st10[geane]["status"] == ABSENT

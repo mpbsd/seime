@@ -33,11 +33,31 @@ def employees_table(db: Database, include_external: bool = True) -> Table:
 
 
 def meeting_label(m) -> str:
+    if m["number"] is None:
+        return iso_to_br(m["date"]) or "s/n"
     return f"{m['number']}/{m['year']}"
 
 
-def year_table(db: Database, year: int) -> Table:
-    meetings, rows = db.year_matrix(year)
+def short_council(name: str, limit: int = 26) -> str:
+    """'Conselho Diretor do Instituto de Matemática e Estatística' -> 'Conselho Diretor'."""
+    while len(name) > limit:
+        cut = max(name.rfind(" do "), name.rfind(" da "), name.rfind(" de "))
+        if cut <= 0:
+            return name[:limit - 1] + "…"
+        name = name[:cut]
+    return name
+
+
+def split_signed(signed_at: str | None) -> tuple[str, str]:
+    """ISO 'yyyy-mm-ddThh:mm' -> ('dd/mm/yyyy', 'hh:mm')."""
+    if not signed_at:
+        return "", ""
+    day, _, hm = signed_at.partition("T")
+    return iso_to_br(day), hm
+
+
+def year_table(db: Database, year: int, council: str | None = None) -> Table:
+    meetings, rows = db.year_matrix(year, council)
     headers = ["Matrícula", "Nome"]
     headers += [f"{meeting_label(m)} {iso_to_br(m['date'])}".strip() for m in meetings]
     headers += ["Presenças", "Justificadas", "Faltas"]
@@ -46,12 +66,16 @@ def year_table(db: Database, year: int) -> Table:
         e = r["employee"]
         out.append([e["matricula"] or "", e["name"], *r["cells"],
                     r["present"], r["justified"], r["absent"]])
-    return Table(f"Frequência {year}", headers, out)
+    title = f"Frequência {year}"
+    if council:
+        title = f"{short_council(council, 18)} {year}"
+    return Table(title, headers, out)
 
 
 def records_table(db: Database, year: int | None = None) -> Table:
-    headers = ["Reunião", "Tipo", "Data", "Matrícula", "Nome", "Situação",
-               "Direito", "Cargo/Função", "Assinado em", "Justificativa", "Descrição", "Observação"]
+    headers = ["Órgão", "Reunião", "Tipo", "Data da reunião", "Matrícula", "Nome", "Situação",
+               "Direito", "Cargo/Função", "Data da assinatura", "Hora da assinatura",
+               "Assinatura fora do dia", "Justificativa", "Descrição", "Observação"]
     codes = {c["code"]: c["description"] for c in db.codes()}
     rows = []
     for m in reversed(db.meetings(year)):
@@ -66,11 +90,37 @@ def records_table(db: Database, year: int | None = None) -> Table:
                 sit, right = "Falta", ""
             else:
                 sit, right = "Justificada", ""
-            signed = r["signed_at"].replace("T", " ") if r["signed_at"] else ""
-            rows.append([meeting_label(m), m["session_type"], iso_to_br(m["date"]),
-                         e["matricula"] or "", e["name"], sit, right, r["role"], signed,
+            sday, stime = split_signed(r["signed_at"])
+            rows.append([m["council"], meeting_label(m), m["session_type"], iso_to_br(m["date"]),
+                         e["matricula"] or "", e["name"], sit, right, r["role"], sday, stime,
+                         "sim" if r.get("late") else "",
                          r["code"], codes.get(r["code"], "") if r["code"] else "", r["note"]])
     return Table("Registros", headers, rows)
+
+
+def signatures_table(db: Database, year: int | None = None) -> Table:
+    """Every signature as printed in each document (audit trail)."""
+    headers = ["Órgão", "Reunião", "Data da reunião", "Documento SEI", "Processo", "Lista",
+               "Nome (como assinado)", "Matrícula", "Cargo/Função", "Data da assinatura",
+               "Hora da assinatura", "Assinatura fora do dia"]
+    sql = """SELECT s.*, m.council, m.number, m.year, m.date AS mdate, d.process,
+                    e.matricula
+             FROM signatures s JOIN meetings m ON m.id = s.meeting_id
+             JOIN documents d ON d.sei = s.sei
+             LEFT JOIN employees e ON e.id = s.employee_id"""
+    args = []
+    if year is not None:
+        sql += " WHERE m.year=?"
+        args.append(year)
+    sql += " ORDER BY m.date, m.number, s.sei, s.signed_at"
+    rows = []
+    for r in db.conn.execute(sql, args):
+        sday, stime = split_signed(r["signed_at"])
+        late = bool(r["signed_at"] and r["mdate"] and r["signed_at"][:10] != r["mdate"])
+        rows.append([r["council"], meeting_label(r), iso_to_br(r["mdate"]), r["sei"],
+                     r["process"] or "", "voz e voto" if r["right_kind"] == "voz_voto" else "apenas voz",
+                     r["name"], r["matricula"] or "", r["role"], sday, stime, "sim" if late else ""])
+    return Table("Assinaturas", headers, rows)
 
 
 def codes_table(db: Database) -> Table:
@@ -141,16 +191,17 @@ def write_ods(path: str | Path, tables: list[Table]) -> Path:
 
 def all_tables(db: Database) -> list[Table]:
     tables = [employees_table(db)]
-    tables += [year_table(db, y) for y in db.years()]
-    tables += [records_table(db), codes_table(db)]
+    tables += [year_table(db, y, c) for y in db.years() for c in db.councils(y)]
+    tables += [records_table(db), signatures_table(db), codes_table(db)]
     return tables
 
 
-def export(db: Database, path: str | Path, what: str = "all", year: int | None = None) -> list[Path]:
+def export(db: Database, path: str | Path, what: str = "all", year: int | None = None,
+           council: str | None = None) -> list[Path]:
     """Export to *path*; the format follows the extension (.csv or .ods).
 
     *what* is one of ``employees``, ``attendance`` (year matrix, or all years),
-    ``records``, ``codes`` or ``all``. A CSV holds one table, so ``all`` (or
+    ``records``, ``signatures``, ``codes`` or ``all``. A CSV holds one table, so ``all`` (or
     ``attendance`` without a year) with a .csv path writes one file per table
     next to *path*, suffixed with the table name.
     """
@@ -162,9 +213,14 @@ def export(db: Database, path: str | Path, what: str = "all", year: int | None =
         tables = [employees_table(db)]
     elif what == "attendance":
         years = [year] if year else db.years()
-        tables = [year_table(db, y) for y in years] + ([records_table(db, year)] if fmt == ".ods" else [])
+        tables = [year_table(db, y, c) for y in years for c in db.councils(y)
+                  if council is None or c == council]
+        if fmt == ".ods":
+            tables += [records_table(db, year), signatures_table(db, year)]
     elif what == "records":
         tables = [records_table(db, year)]
+    elif what == "signatures":
+        tables = [signatures_table(db, year)]
     elif what == "codes":
         tables = [codes_table(db)]
     elif what == "all":

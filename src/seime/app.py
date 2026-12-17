@@ -232,6 +232,7 @@ class AttendanceScreen(Screen):
     ]
 
     year: int | None = None
+    council: str | None = None
     meeting_id: int | None = None
     only_absent = False
 
@@ -260,23 +261,39 @@ class AttendanceScreen(Screen):
         self.refresh_tree()
 
     def refresh_tree(self) -> None:
+        """Tree: year → council → meetings (oldest first)."""
         tree = self.query_one(Tree)
         tree.clear()
         years = self.db.years()
-        for y in years:
-            node = tree.root.add(f"{y}", data={"year": y}, expand=(y == (self.year or years[0])))
-            for m in reversed(self.db.meetings(y)):
-                label = f"{m['number']} {m['session_type'][:5]}. {iso_to_br(m['date'])}"
-                node.add_leaf(label, data={"meeting": m["id"], "year": y})
         if not years:
             self.query_one("#info", Static).update(
-                "No meetings yet — press [b]i[/b] to import attendance lists (Lista de Presença).")
+                "No meetings yet — press [b]a[/b] to import attendance lists (Lista de Presença).")
             self.query_one(DataTable).clear(columns=True)
             return
+        if self.year not in years:
+            self.year, self.council = years[0], None
+        for y in years:
+            ynode = tree.root.add(f"{y}", data={"year": y}, expand=(y == self.year))
+            councils = self.db.councils(y)
+            for c in councils:
+                cnode = ynode.add(exporting.short_council(c), data={"year": y, "council": c},
+                                  expand=(y == self.year and (self.council in (None, c))))
+                numbers = [m["number"] for m in self.db.meetings(y, c)]
+                for m in reversed(self.db.meetings(y, c)):
+                    dup = m["number"] is not None and numbers.count(m["number"]) > 1
+                    num = "s/n" if m["number"] is None else str(m["number"])
+                    kind = f" {m['session_type'][:5]}." if m["session_type"] else ""
+                    label = Text(f"{num}{kind} {iso_to_br(m['date'])}")
+                    if dup:
+                        label.stylize("bold red")
+                        label.append(" ⚠")
+                    cnode.add_leaf(label, data={"meeting": m["id"], "year": y, "council": c})
+            if self.year == y and self.council is None and councils:
+                self.council = councils[0]
         if self.meeting_id and self.db.meeting(self.meeting_id):
             self.show_meeting(self.meeting_id)
         else:
-            self.show_year(self.year if self.year in years else years[0])
+            self.show_year(self.year, self.council)
 
     @on(Tree.NodeHighlighted)
     def _highlight(self, event: Tree.NodeHighlighted) -> None:
@@ -284,15 +301,20 @@ class AttendanceScreen(Screen):
         if "meeting" in data:
             if data["meeting"] != self.meeting_id:
                 self.show_meeting(data["meeting"])
-        elif "year" in data and (self.meeting_id is not None or data["year"] != self.year):
-            self.show_year(data["year"])
+            return
+        year = data.get("year")
+        if year is None:
+            return
+        council = data.get("council") or (self.db.councils(year) or [None])[0]
+        if self.meeting_id is not None or (year, council) != (self.year, self.council):
+            self.show_year(year, council)
 
     @staticmethod
-    def _signed(signed_at: str | None, meeting_date: str | None) -> str:
+    def _signed(signed_at: str | None) -> str:
         if not signed_at:
             return ""
         day, _, hm = signed_at.partition("T")
-        return hm if day == meeting_date else f"{iso_to_br(day)} {hm}"
+        return f"{iso_to_br(day)} {hm}"
 
     @staticmethod
     def _name_width(employees) -> int:
@@ -308,9 +330,21 @@ class AttendanceScreen(Screen):
 
     # -- year grid ---------------------------------------------------------
 
-    def show_year(self, year: int) -> None:
-        self.year, self.meeting_id = year, None
-        meetings, rows = self.db.year_matrix(year)
+    @staticmethod
+    def _cell(status: str, detail: dict | None) -> Text:
+        """Grid cell: the signing time for people present, else the status."""
+        if status in (PRESENT, PRESENT_VOICE) and detail and detail.get("signed_at"):
+            day, _, hm = detail["signed_at"].partition("T")
+            prefix = "v" if status == PRESENT_VOICE else ""
+            if detail.get("late"):
+                return Text(f"{prefix}{day[8:10]}/{day[5:7]}!", style="bold magenta")
+            return Text(f"{prefix}{hm}", style="bold green" if status == PRESENT else "green")
+        return status_text(status)
+
+    def show_year(self, year: int, council: str | None = None) -> None:
+        council = council or (self.db.councils(year) or [None])[0]
+        self.year, self.council, self.meeting_id = year, council, None
+        meetings, rows = self.db.year_matrix(year, council)
         if self.only_absent:
             rows = [r for r in rows if r["absent"] or r["justified"]]
         table = self.query_one(DataTable)
@@ -319,22 +353,25 @@ class AttendanceScreen(Screen):
         table.add_column("Matrícula", key="matricula")
         table.add_column("Nome", key="name", width=self._name_width(r["employee"] for r in rows))
         for m in meetings:
-            table.add_column(f"{m['number']}\n{iso_to_br(m['date'])[:5]}", key=f"m{m['id']}")
+            num = "s/n" if m["number"] is None else str(m["number"])
+            table.add_column(f"{num}\n{iso_to_br(m['date'])[:5]}", key=f"m{m['id']}")
         for label, key in (("Pres.", "present"), ("Just.", "justified"), ("Faltas", "absent")):
             table.add_column(label, key=key)
         for r in rows:
             e = r["employee"]
             table.add_row(e["matricula"] or "externo", e["name"],
-                          *(status_text(c) for c in r["cells"]),
+                          *(self._cell(c, d) for c, d in zip(r["cells"], r["details"])),
                           r["present"], r["justified"],
                           Text(str(r["absent"]), style="bold red" if r["absent"] else ""),
                           key=str(e["id"]))
+        late = sum(1 for r in rows for d in r["details"] if d and d.get("late"))
         self.query_one("#info", Static).update(
-            f"[b]{year}[/b] · {len(meetings)} meeting(s) · {len(rows)} people"
-            f"{' (only with absences)' if self.only_absent else ''}\n"
-            "[b green]P[/] voz e voto · [green]V[/] apenas voz · [b red]F[/] falta · "
-            "[b yellow]FER, LIC…[/] justificada · [dim]·[/] não esperado"
-            "   (h/l: tree ↔ grid · c on a cell: justify)")
+            f"[b]{council or ''} — {year}[/b] · {len(meetings)} meeting(s) · {len(rows)} people"
+            f"{' (only with absences)' if self.only_absent else ''}"
+            f"{f' · [b magenta]{late} signed on another day[/]' if late else ''}\n"
+            "[b green]09:25[/] signed at · [green]v09:25[/] apenas voz · "
+            "[b magenta]13/11![/] signed on another day · [b red]F[/] falta · "
+            "[b yellow]FER…[/] justificada · [dim]·[/] não esperado   (c: justify)")
 
     # -- single meeting ---------------------------------------------------
 
@@ -342,13 +379,14 @@ class AttendanceScreen(Screen):
         m = self.db.meeting(meeting_id)
         if m is None:
             return
-        self.meeting_id, self.year = meeting_id, m["year"]
+        self.meeting_id, self.year, self.council = meeting_id, m["year"], m["council"]
         rows = self.db.status(meeting_id)
-        counts = {k: 0 for k in ("p", "v", "f", "j")}
+        counts = {k: 0 for k in ("p", "v", "f", "j", "late")}
         for r in rows:
             s = r["status"]
             key = {PRESENT: "p", PRESENT_VOICE: "v", ABSENT: "f"}.get(s, "j")
             counts[key] += 1
+            counts["late"] += bool(r.get("late"))
         if self.only_absent:
             rows = [r for r in rows if r["status"] not in (PRESENT, PRESENT_VOICE)]
         codes = {c["code"]: c["description"] for c in self.db.codes()}
@@ -358,24 +396,41 @@ class AttendanceScreen(Screen):
         table.add_column("Sit.", key="status")
         table.add_column("Matrícula", key="matricula")
         table.add_column("Nome", key="name", width=self._name_width(r["employee"] for r in rows))
-        for label, key in (("Cargo/Função", "role"), ("Assinatura", "signed"),
-                           ("Justificativa", "just")):
+        table.add_column("Assinatura (data e hora)", key="signed")
+        for label, key in (("Cargo/Função", "role"), ("Justificativa", "just")):
             table.add_column(label, key=key)
         for r in rows:
             e = r["employee"]
             just = f"{r['code']} – {codes.get(r['code'], '')}" if r["code"] else ""
             if r["note"]:
                 just += f" ({r['note']})"
+            signed = Text(self._signed(r["signed_at"]))
+            if r.get("late"):
+                signed.stylize("bold magenta")
+                signed.append(" fora do dia")
             table.add_row(status_text(r["status"]), e["matricula"] or "externo", e["name"],
-                          r["role"] or e["cargo"], self._signed(r["signed_at"], m["date"]),
-                          just, key=str(e["id"]))
+                          signed, r["role"] or e["cargo"], just, key=str(e["id"]))
         docs = ", ".join(f"SEI {d['sei']} ({'voz e voto' if d['right_kind'] == 'voz_voto' else 'voz'}:"
                          f" {d['signatures']})" for d in self.db.documents(meeting_id))
+        if m["number"] is None:
+            title = f"[b]{m['council']}[/b] — {iso_to_br(m['date'])}"
+        else:
+            title = (f"[b]Sessão {m['session_type']} nº {m['number']}/{m['year']}[/b] — "
+                     f"{iso_to_br(m['date'])} — {m['council']}")
+        others = [o for o in self.db.meetings(m["year"], m["council"])
+                  if o["id"] != m["id"] and o["number"] is not None and o["number"] == m["number"]]
+        warn = ""
+        if others:
+            warn = ("\n[b red]⚠ Another document also says nº "
+                    f"{m['number']}/{m['year']} ({', '.join(iso_to_br(o['date']) for o in others)}, "
+                    "different process) — press e to correct the number.[/]")
+        absences = (f" · [b yellow]{counts['j']}[/] justificadas · [b red]{counts['f']}[/] faltas"
+                    if m["track_absences"] else " · absences not counted for this meeting")
+        late = f" · [b magenta]{counts['late']} signed on another day[/]" if counts["late"] else ""
         self.query_one("#info", Static).update(
-            f"[b]Sessão {m['session_type']} nº {m['number']}/{m['year']}[/b] — {iso_to_br(m['date'])}"
-            f" — {m['council']}\nProcesso {m['process'] or '—'} · {docs or 'no documents'}\n"
-            f"[b green]{counts['p']}[/] voz e voto · [b green]{counts['v']}[/] apenas voz · "
-            f"[b yellow]{counts['j']}[/] justificadas · [b red]{counts['f']}[/] faltas")
+            f"{title}\nProcesso {m['process'] or '—'} · {docs or 'no documents'}\n"
+            f"[b green]{counts['p']}[/] voz e voto · [b green]{counts['v']}[/] apenas voz"
+            f"{absences}{late}{warn}")
 
     # -- actions -----------------------------------------------------------
 
@@ -669,13 +724,15 @@ class SeimeApp(App):
                 return
             choice, path = result
             y = None
+            council = None
             if choice == "attendance-year":
                 if year is None:
                     self.notify("Select a year on the attendance screen first.", severity="error")
                     return
                 choice, y = "attendance", year
+                council = screen.council if isinstance(screen, AttendanceScreen) else None
             try:
-                files = exporting.export(self.db, path, choice, y)
+                files = exporting.export(self.db, path, choice, y, council)
             except Exception as exc:
                 self.notify(f"Export failed: {exc}", severity="error")
                 return

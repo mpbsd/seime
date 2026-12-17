@@ -23,7 +23,7 @@
 }
 
 #meetings {
-    width: 30;
+    width: 34;
     border-right: solid $primary;
 }
 

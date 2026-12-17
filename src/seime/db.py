@@ -5,14 +5,14 @@ from __future__ import annotations
 import os
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Iterable
 
 from .parsers import RIGHT_VOICE, RIGHT_VOTE, AttendanceList, EmployeeReport
-from .textutil import normalize_name
+from .textutil import iso_to_br, normalize_name
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -41,21 +41,26 @@ CREATE TABLE IF NOT EXISTS employees (
     active          INTEGER NOT NULL DEFAULT 1,   -- present in the latest report
     inactive_since  TEXT,
     notes           TEXT DEFAULT '',
-    updated_at      TEXT
+    updated_at      TEXT,
+    alias_norm      TEXT          -- other name used for matching (e.g. civil name)
 );
 CREATE INDEX IF NOT EXISTS employees_name_norm ON employees(name_norm);
 
+-- A meeting is identified by its SEI process first; the session number is
+-- not unique (documents sometimes repeat a number by mistake).
 CREATE TABLE IF NOT EXISTS meetings (
-    id           INTEGER PRIMARY KEY,
-    council      TEXT NOT NULL DEFAULT '',
-    number       INTEGER NOT NULL,
-    year         INTEGER NOT NULL,
-    session_type TEXT DEFAULT '',
-    date         TEXT,
-    process      TEXT,
-    notes        TEXT DEFAULT '',
-    UNIQUE (council, number, year)
+    id             INTEGER PRIMARY KEY,
+    council        TEXT NOT NULL DEFAULT '',
+    number         INTEGER,
+    year           INTEGER NOT NULL,
+    session_type   TEXT DEFAULT '',
+    date           TEXT,
+    process        TEXT,
+    track_absences INTEGER NOT NULL DEFAULT 1,
+    notes          TEXT DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS meetings_key ON meetings(council, year, number);
+CREATE INDEX IF NOT EXISTS meetings_process ON meetings(process);
 
 CREATE TABLE IF NOT EXISTS documents (
     sei          TEXT PRIMARY KEY,
@@ -63,8 +68,23 @@ CREATE TABLE IF NOT EXISTS documents (
     right_kind   TEXT NOT NULL,
     path         TEXT,
     signatures   INTEGER,
-    imported_at  TEXT
+    imported_at  TEXT,
+    process      TEXT,
+    stated_number INTEGER
 );
+
+-- Every signature exactly as printed in the documents (audit trail).
+CREATE TABLE IF NOT EXISTS signatures (
+    id          INTEGER PRIMARY KEY,
+    sei         TEXT NOT NULL REFERENCES documents(sei) ON DELETE CASCADE,
+    meeting_id  INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    employee_id INTEGER REFERENCES employees(id) ON DELETE SET NULL,
+    name        TEXT NOT NULL,
+    role        TEXT DEFAULT '',
+    signed_at   TEXT,
+    right_kind  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS signatures_meeting ON signatures(meeting_id);
 
 CREATE TABLE IF NOT EXISTS attendance (
     meeting_id  INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
@@ -129,6 +149,7 @@ class ImportResult:
     merged_external: int = 0
     linked: int = 0
     external: int = 0
+    late: int = 0
     meeting: str = ""
     warnings: list[str] | None = None
 
@@ -139,7 +160,8 @@ class ImportResult:
         for label, n in (("added", self.added), ("updated", self.updated),
                          ("deactivated", self.deactivated),
                          ("external merged", self.merged_external),
-                         ("present", self.linked), ("external signers", self.external)):
+                         ("present", self.linked), ("external signers", self.external),
+                         ("signed on another day", self.late)):
             if n:
                 parts.append(f"{n} {label}")
         return ", ".join(parts) or "nothing to do"
@@ -156,11 +178,12 @@ class Database:
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(path))
         self.conn.row_factory = sqlite3.Row
+        self._migrate()
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
         with self.conn:
             self.conn.execute(
-                "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
+                "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
             )
             if not self.conn.execute("SELECT 1 FROM codes LIMIT 1").fetchone():
@@ -168,6 +191,45 @@ class Database:
 
     def close(self) -> None:
         self.conn.close()
+
+    def _migrate(self) -> None:
+        """Upgrade databases created by older versions."""
+        c = self.conn
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='meetings'").fetchone():
+            return  # new database
+        cols = {r[1] for r in c.execute("PRAGMA table_info(meetings)")}
+        if "track_absences" not in cols:
+            # v1 -> v2: drop UNIQUE(council, number, year), number may be NULL.
+            c.execute("PRAGMA foreign_keys = OFF")
+            # SQLite's recommended procedure: build the new table, copy, drop the
+            # old one and rename the new one, so foreign keys in other tables keep
+            # pointing at "meetings".
+            with c:
+                c.execute("DROP TABLE IF EXISTS meetings_v2")
+                c.execute("""CREATE TABLE meetings_v2 (
+                    id INTEGER PRIMARY KEY, council TEXT NOT NULL DEFAULT '', number INTEGER,
+                    year INTEGER NOT NULL, session_type TEXT DEFAULT '', date TEXT,
+                    process TEXT, track_absences INTEGER NOT NULL DEFAULT 1,
+                    notes TEXT DEFAULT '')""")
+                c.execute("""INSERT INTO meetings_v2 (id, council, number, year, session_type,
+                             date, process, notes)
+                             SELECT id, council, number, year, session_type, date, process, notes
+                             FROM meetings""")
+                c.execute("DROP TABLE meetings")
+                c.execute("ALTER TABLE meetings_v2 RENAME TO meetings")
+                bad = c.execute("PRAGMA foreign_key_check").fetchall()
+                if bad:
+                    raise RuntimeError(f"database upgrade failed: {bad[:3]}")
+        ecols = {r[1] for r in c.execute("PRAGMA table_info(employees)")}
+        if ecols and "alias_norm" not in ecols:
+            with c:
+                c.execute("ALTER TABLE employees ADD COLUMN alias_norm TEXT")
+        dcols = {r[1] for r in c.execute("PRAGMA table_info(documents)")}
+        with c:
+            if "process" not in dcols:
+                c.execute("ALTER TABLE documents ADD COLUMN process TEXT")
+            if "stated_number" not in dcols:
+                c.execute("ALTER TABLE documents ADD COLUMN stated_number INTEGER")
 
     # ------------------------------------------------------------------ people
 
@@ -216,12 +278,21 @@ class Database:
         with self.conn:
             self.conn.execute("UPDATE employees SET member = 1 - member WHERE id=?", (emp_id,))
 
-    def find_person(self, name: str) -> sqlite3.Row | None:
-        """Find a person by name (accent/case insensitive). Employees first."""
-        return self.conn.execute(
-            "SELECT * FROM employees WHERE name_norm=? ORDER BY matricula IS NULL LIMIT 1",
-            (normalize_name(name),),
-        ).fetchone()
+    def find_person(self, name: str, other_name: str = "") -> sqlite3.Row | None:
+        """Find a person by name (accent/case insensitive). Employees first.
+
+        *other_name* (e.g. the civil name of someone signing with a social
+        name) is tried too, against both the name and the stored alias.
+        """
+        keys = [normalize_name(n) for n in (name, other_name) if n]
+        for key in keys:
+            row = self.conn.execute(
+                "SELECT * FROM employees WHERE name_norm=? OR alias_norm=? "
+                "ORDER BY matricula IS NULL, name_norm=? DESC LIMIT 1",
+                (key, key, key)).fetchone()
+            if row:
+                return row
+        return None
 
     def import_employees(self, report: EmployeeReport, deactivate_missing: bool = True) -> ImportResult:
         res = ImportResult(warnings=list(report.warnings))
@@ -242,8 +313,9 @@ class Database:
                 if row is None:
                     # An external signer with the same name becomes this employee.
                     row = self.conn.execute(
-                        "SELECT id FROM employees WHERE matricula IS NULL AND name_norm=?",
-                        (fields["name_norm"],)).fetchone()
+                        "SELECT id FROM employees WHERE matricula IS NULL "
+                        "AND (name_norm=? OR alias_norm=?)",
+                        (fields["name_norm"], fields["name_norm"])).fetchone()
                     if row is not None:
                         res.merged_external += 1
                 if row is None:
@@ -256,6 +328,12 @@ class Database:
                         list(fields.values()))
                     res.added += 1
                 else:
+                    current = self.conn.execute("SELECT name, alias_norm FROM employees WHERE id=?",
+                                                (row["id"],)).fetchone()
+                    if current["alias_norm"] and current["alias_norm"] == fields["name_norm"]:
+                        # The report has the civil name; keep showing the social name.
+                        fields.pop("name")
+                        fields.pop("name_norm")
                     sets = ", ".join(f"{k}=?" for k in fields)
                     self.conn.execute(f"UPDATE employees SET {sets} WHERE id=?",
                                       [*fields.values(), row["id"]])
@@ -273,18 +351,31 @@ class Database:
 
     # ---------------------------------------------------------------- meetings
 
-    def meetings(self, year: int | None = None) -> list[sqlite3.Row]:
+    def meetings(self, year: int | None = None, council: str | None = None) -> list[sqlite3.Row]:
+        """Meetings, most recent first."""
         sql = """
             SELECT m.*,
               (SELECT COUNT(*) FROM attendance a WHERE a.meeting_id=m.id) AS present,
               (SELECT COUNT(*) FROM justifications j WHERE j.meeting_id=m.id) AS justified
-            FROM meetings m"""
+            FROM meetings m WHERE 1=1"""
         args: list = []
         if year is not None:
-            sql += " WHERE m.year=?"
+            sql += " AND m.year=?"
             args.append(year)
-        sql += " ORDER BY m.year DESC, COALESCE(m.date, '') , m.number"
+        if council is not None:
+            sql += " AND m.council=?"
+            args.append(council)
+        sql += " ORDER BY m.year DESC, COALESCE(m.date, '') DESC, m.number DESC"
         return self.conn.execute(sql, args).fetchall()
+
+    def councils(self, year: int) -> list[str]:
+        return [r[0] for r in self.conn.execute(
+            "SELECT council FROM meetings WHERE year=? GROUP BY council "
+            "ORDER BY MIN(track_absences) DESC, council", (year,))]
+
+    def signatures(self, meeting_id: int) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM signatures WHERE meeting_id=? ORDER BY signed_at", (meeting_id,)).fetchall()
 
     def years(self) -> list[int]:
         return [r[0] for r in self.conn.execute(
@@ -294,7 +385,8 @@ class Database:
         return self.conn.execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone()
 
     def save_meeting(self, meeting_id: int, data: dict) -> None:
-        allowed = {"council", "number", "year", "session_type", "date", "process", "notes"}
+        allowed = {"council", "number", "year", "session_type", "date", "process", "notes",
+                   "track_absences"}
         data = {k: v for k, v in data.items() if k in allowed}
         with self.conn:
             sets = ", ".join(f"{k}=?" for k in data)
@@ -308,22 +400,74 @@ class Database:
         return self.conn.execute("SELECT * FROM documents WHERE meeting_id=? ORDER BY right_kind DESC",
                                  (meeting_id,)).fetchall()
 
+    def _find_meeting(self, lst: AttendanceList, res: ImportResult) -> int | None:
+        """The meeting a list belongs to, or None if it needs a new one.
+
+        1. A meeting with the same SEI process is the same meeting (the voz e
+           voto and apenas voz lists of a session share their process).
+        2. Otherwise a meeting of the same council with the same number/year,
+           unless it clearly is another meeting: a different process, or dates
+           more than 3 days apart. Documents sometimes repeat a session number
+           by mistake; then the list becomes a separate meeting and a warning
+           asks the user to check the number.
+        3. Lists without a session number match by council and date.
+        """
+        c = self.conn
+        if lst.process:
+            row = c.execute("SELECT * FROM meetings WHERE process=? AND council=?",
+                            (lst.process, lst.council)).fetchone()
+            if row:
+                return row["id"]
+        if lst.number is None:
+            if not lst.date:
+                return None
+            row = c.execute("SELECT * FROM meetings WHERE council=? AND number IS NULL AND date=?",
+                            (lst.council, lst.date)).fetchone()
+            return row["id"] if row else None
+        candidates = c.execute("SELECT * FROM meetings WHERE council=? AND number=? AND year=?",
+                               (lst.council, lst.number, lst.year)).fetchall()
+        for m in candidates:
+            if lst.process and m["process"] and lst.process != m["process"]:
+                continue
+            if lst.date and m["date"] and abs(
+                    (date.fromisoformat(lst.date) - date.fromisoformat(m["date"])).days) > 3:
+                continue
+            return m["id"]
+        for m in candidates:
+            res.warnings.append(
+                f"meeting {lst.number}/{lst.year} already exists (process {m['process'] or '?'}, "
+                f"{iso_to_br(m['date'])}) but this document has process {lst.process or '?'} "
+                f"and was signed on {iso_to_br(lst.date)}: imported as a SEPARATE meeting — "
+                f"check its number (press e on it)")
+        return None
+
     def import_attendance(self, lst: AttendanceList, path: str | None = None) -> ImportResult:
         res = ImportResult(warnings=list(lst.warnings))
+        sei = lst.sei or f"{lst.process or lst.council}-{lst.number}-{lst.year}-{lst.right}"
         with self.conn:
-            m = self.conn.execute(
-                "SELECT * FROM meetings WHERE council=? AND number=? AND year=?",
-                (lst.council, lst.number, lst.year)).fetchone()
-            if m is None:
+            # Re-importing a document replaces what it contributed before.
+            old = self.conn.execute("SELECT meeting_id FROM documents WHERE sei=?", (sei,)).fetchone()
+            self.conn.execute("DELETE FROM attendance WHERE sei=?", (sei,))
+            self.conn.execute("DELETE FROM signatures WHERE sei=?", (sei,))
+            self.conn.execute("DELETE FROM documents WHERE sei=?", (sei,))
+            if old and not self.conn.execute(
+                    "SELECT 1 FROM documents WHERE meeting_id=?", (old["meeting_id"],)).fetchone():
+                self.conn.execute("DELETE FROM meetings WHERE id=? AND id NOT IN "
+                                  "(SELECT meeting_id FROM justifications)", (old["meeting_id"],))
+
+            meeting_id = self._find_meeting(lst, res)
+            if meeting_id is None:
                 cur = self.conn.execute(
-                    "INSERT INTO meetings (council, number, year, session_type, date, process)"
-                    " VALUES (?, ?, ?, ?, ?, ?)",
-                    (lst.council, lst.number, lst.year, lst.session_type, lst.date, lst.process))
+                    "INSERT INTO meetings (council, number, year, session_type, date, process,"
+                    " track_absences) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (lst.council, lst.number, lst.year or int((lst.date or _now())[:4]),
+                     lst.session_type, lst.date, lst.process, int(lst.track_absences)))
                 meeting_id = int(cur.lastrowid)
             else:
-                meeting_id = m["id"]
+                m = self.meeting(meeting_id)
                 updates = {}
-                if lst.date and (not m["date"] or lst.date < m["date"]):
+                # The voz e voto list (the one with signatures) sets the date.
+                if lst.date and (not m["date"] or (lst.right == RIGHT_VOTE and lst.signatures)):
                     updates["date"] = lst.date
                 if lst.process and not m["process"]:
                     updates["process"] = lst.process
@@ -337,41 +481,55 @@ class Database:
                     sets = ", ".join(f"{k}=?" for k in updates)
                     self.conn.execute(f"UPDATE meetings SET {sets} WHERE id=?",
                                       [*updates.values(), meeting_id])
-            res.meeting = f"Meeting {lst.number}/{lst.year} ({'voz e voto' if lst.right == RIGHT_VOTE else 'apenas voz'})"
+            label = f"{lst.number}/{lst.year}" if lst.number else f"{lst.council} {iso_to_br(lst.date)}"
+            res.meeting = (f"Meeting {label} ({'voz e voto' if lst.right == RIGHT_VOTE else 'apenas voz'})")
 
-            sei = lst.sei or f"{lst.number}-{lst.year}-{lst.right}"
-            # Re-importing a document replaces what it contributed before.
-            self.conn.execute("DELETE FROM attendance WHERE sei=?", (sei,))
             self.conn.execute(
-                "INSERT OR REPLACE INTO documents VALUES (?, ?, ?, ?, ?, ?)",
-                (sei, meeting_id, lst.right, path, len(lst.signatures), _now()))
+                "INSERT INTO documents (sei, meeting_id, right_kind, path, signatures, imported_at,"
+                " process, stated_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (sei, meeting_id, lst.right, path, len(lst.signatures), _now(), lst.process,
+                 lst.number))
 
             for sig in lst.signatures:
-                person = self.find_person(sig.name)
+                person = self.find_person(sig.name, sig.civil_name)
+                alias = normalize_name(sig.civil_name) if sig.civil_name else None
                 if person is None:
                     cur = self.conn.execute(
-                        "INSERT INTO employees (matricula, name, name_norm, categoria, cargo, member, updated_at)"
-                        " VALUES (NULL, ?, ?, 'Externo', ?, 1, ?)",
-                        (sig.name, normalize_name(sig.name), sig.role, _now()))
+                        "INSERT INTO employees (matricula, name, name_norm, categoria, cargo, member,"
+                        " updated_at, alias_norm) VALUES (NULL, ?, ?, 'Externo', ?, 1, ?, ?)",
+                        (sig.name, normalize_name(sig.name), sig.role, _now(), alias))
                     pid = int(cur.lastrowid)
                     res.external += 1
                 else:
                     pid = person["id"]
+                    if alias and person["name_norm"] == alias:
+                        # Matched by civil name: show the social name from now on.
+                        self.conn.execute(
+                            "UPDATE employees SET name=?, name_norm=?, alias_norm=? WHERE id=?",
+                            (sig.name, normalize_name(sig.name), alias, pid))
+                    elif alias and not person["alias_norm"]:
+                        self.conn.execute("UPDATE employees SET alias_norm=? WHERE id=?",
+                                          (alias, pid))
                     if person["matricula"] is None:
                         res.external += 1
                     else:
                         res.linked += 1
+                self.conn.execute(
+                    "INSERT INTO signatures (sei, meeting_id, employee_id, name, role, signed_at,"
+                    " right_kind) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (sei, meeting_id, pid, sig.name, sig.role, sig.signed_at, lst.right))
                 existing = self.conn.execute(
                     "SELECT right_kind FROM attendance WHERE meeting_id=? AND employee_id=?",
                     (meeting_id, pid)).fetchone()
                 if existing and existing["right_kind"] == RIGHT_VOTE and lst.right == RIGHT_VOICE:
-                    continue  # voz e voto wins
+                    continue  # voz e voto wins; the voz signature stays in `signatures`
                 self.conn.execute(
                     "INSERT OR REPLACE INTO attendance VALUES (?, ?, ?, ?, ?, ?)",
                     (meeting_id, pid, lst.right, sig.role, sig.signed_at, sei))
                 # Present people need no justification.
                 self.conn.execute("DELETE FROM justifications WHERE meeting_id=? AND employee_id=?",
                                   (meeting_id, pid))
+            res.late = len(lst.late_signatures)
         return res
 
     # ----------------------------------------------------------- justification
@@ -421,7 +579,7 @@ class Database:
     # --------------------------------------------------------------- reports
 
     def _expected(self, emp: sqlite3.Row, meeting: sqlite3.Row) -> bool:
-        if not emp["member"] or emp["matricula"] is None:
+        if not meeting["track_absences"] or not emp["member"] or emp["matricula"] is None:
             return False  # externals only count when they show up
         d = meeting["date"]
         if not d:
@@ -449,27 +607,36 @@ class Database:
             if eid in att:
                 a = att[eid]
                 st = PRESENT if a["right_kind"] == RIGHT_VOTE else PRESENT_VOICE
+                late = bool(a["signed_at"] and meeting["date"]
+                            and a["signed_at"][:10] != meeting["date"])
                 rows.append(dict(employee=emp, status=st, role=a["role"],
-                                 signed_at=a["signed_at"], code="", note=""))
+                                 signed_at=a["signed_at"], late=late, code="", note=""))
             elif eid in jus:
                 j = jus[eid]
                 rows.append(dict(employee=emp, status=j["code"], role="", signed_at="",
-                                 code=j["code"], note=j["note"]))
+                                 late=False, code=j["code"], note=j["note"]))
             elif self._expected(emp, meeting):
                 rows.append(dict(employee=emp, status=ABSENT, role="", signed_at="",
-                                 code="", note=""))
+                                 late=False, code="", note=""))
         return rows
 
-    def year_matrix(self, year: int) -> tuple[list[sqlite3.Row], list[dict]]:
-        """Return (meetings, rows) where each row has 'employee', 'cells' and totals."""
-        meetings = list(reversed(self.meetings(year)))
-        meetings.sort(key=lambda m: (m["date"] or "9999", m["number"]))
+    def year_matrix(self, year: int, council: str | None = None) -> tuple[list[sqlite3.Row], list[dict]]:
+        """Return (meetings, rows) for one year (and council).
+
+        Each row has 'employee', 'cells' (status symbols), 'details' (the
+        status dicts, with signature times) and the totals.
+        """
+        meetings = list(self.meetings(year, council))
+        meetings.sort(key=lambda m: (m["date"] or "9999", m["number"] or 0))
         by_emp: dict[int, dict] = {}
         for idx, m in enumerate(meetings):
             for r in self.status(m["id"]):
                 emp = r["employee"]
-                row = by_emp.setdefault(emp["id"], dict(employee=emp, cells=[NOT_EXPECTED] * len(meetings)))
+                row = by_emp.setdefault(emp["id"], dict(
+                    employee=emp, cells=[NOT_EXPECTED] * len(meetings),
+                    details=[None] * len(meetings)))
                 row["cells"][idx] = r["status"]
+                row["details"][idx] = r
         rows = sorted(by_emp.values(), key=lambda r: r["employee"]["name_norm"])
         for row in rows:
             cells = row["cells"]
@@ -483,6 +650,8 @@ class Database:
         if external_id == employee_id:
             return
         with self.conn:
+            self.conn.execute("UPDATE signatures SET employee_id=? WHERE employee_id=?",
+                              (employee_id, external_id))
             for table in ("attendance", "justifications"):
                 self.conn.execute(
                     f"UPDATE OR IGNORE {table} SET employee_id=? WHERE employee_id=?",

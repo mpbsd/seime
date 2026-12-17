@@ -242,40 +242,63 @@ RIGHT_VOICE = "voz"
 class Signature:
     name: str
     role: str
-    signed_at: str  # ISO datetime "yyyy-mm-ddThh:mm"
+    signed_at: str | None  # ISO "yyyy-mm-ddThh:mm", exactly as printed in the block
+    raw: str = ""          # the signature block text, for auditing
+    civil_name: str = ""   # "X registrado(a) civilmente como Y": Y, used only for matching
 
 
 @dataclass
 class AttendanceList:
     sei: str | None
     process: str | None
-    right: str  # RIGHT_VOTE or RIGHT_VOICE
-    session_type: str  # "ordinária" / "extraordinária" / ""
-    number: int
-    year: int
-    council: str
+    right: str            # RIGHT_VOTE or RIGHT_VOICE
+    session_type: str     # "ordinária" / "extraordinária" / ""
+    number: int | None    # None for lists without a session number
+    year: int | None
+    council: str          # body that met, e.g. "Conselho Diretor do ..."
     signatures: list[Signature]
+    stated_date: str | None = None   # date written in the header ("Dia dd/mm/aaaa")
+    track_absences: bool = True      # False for lists that are not council sessions
     warnings: list[str] = field(default_factory=list)
 
     @property
     def date(self) -> str | None:
-        """Meeting date guessed from the earliest signature."""
-        if not self.signatures:
+        """Meeting date: the date in the header, else the most common signature day."""
+        if self.stated_date:
+            return self.stated_date
+        days = [s.signed_at[:10] for s in self.signatures if s.signed_at]
+        if not days:
             return None
-        return min(s.signed_at for s in self.signatures)[:10]
+        counts: dict[str, int] = {}
+        for d in days:
+            counts[d] = counts.get(d, 0) + 1
+        return max(sorted(counts), key=lambda d: counts[d])
+
+    @property
+    def late_signatures(self) -> list[Signature]:
+        """Signatures made on a day other than the meeting date."""
+        d = self.date
+        return [s for s in self.signatures if s.signed_at and d and s.signed_at[:10] != d]
 
 
-_SIG = re.compile(
-    r"Documento assinado eletronicamente por\s+(?P<name>[^,]+?)\s*,\s*"
-    r"(?P<role>.+?)\s*,\s*em\s+(?P<d>\d{2}/\d{2}/\d{4})\s*,\s*às\s+(?P<t>\d{2}:\d{2})",
+_BLOCK_START = "Documento assinado eletronicamente por"
+# Inside one block: "NAME, ROLE, em dd/mm/aaaa, às hh:mm, conforme horário ..."
+_BLOCK = re.compile(
+    r"^\s*(?P<name>[^,]+?)\s*,\s*(?P<role>.*?)\s*,?\s*em\s+(?P<d>\d{2}/\d{2}/\d{4})"
+    r"\s*,?\s*às\s+(?P<t>\d{1,2})\s*[:h]\s*(?P<m>\d{2})",
 )
+_BLOCK_NO_DATE = re.compile(r"^\s*(?P<name>[^,]+?)\s*,\s*(?P<role>[^,]*)")
 _SESSION = re.compile(
     r"sess[ãa]o\s+(?P<type>\w+)\s+n[ºo°.]*\s*(?P<num>\d+)\s*/\s*(?P<year>\d{4})"
     r"\s+d[oa]\s+(?P<council>.+?)\s+(?:as|os)\s+conselheir",
     re.I,
 )
+_STATED_DATE = re.compile(r"\bDia\s+(\d{2}/\d{2}/\d{4})", re.I)
 _SEI = re.compile(r"SEI\s+n[ºo°.]*\s*(\d+)", re.I)
 _PROCESS = re.compile(r"Processo\s+n[ºo°.]*\s*([\d./-]+\d)", re.I)
+# Page furniture added by SEI that must not leak into a signature block.
+_PAGE_FOOTER = re.compile(r"^Lista de Presen.a.*\bSEI\b.*/\s*pg\.\s*\d+\s*$", re.I)
+_TAIL_MARKERS = ("A autenticidade deste documento", "Referência: Processo")
 
 
 def _fix_hyphen_wrap(s: str) -> str:
@@ -283,54 +306,121 @@ def _fix_hyphen_wrap(s: str) -> str:
     return re.sub(r"(\w)- (\w)", r"\1-\2", s)
 
 
-def parse_attendance(path: str | Path) -> AttendanceList:
-    """Parse a SEI "Lista de Presença" PDF."""
-    with pdfplumber.open(path) as pdf:
-        text = " ".join(squash(p.extract_text()) for p in pdf.pages)
+def _clean_pages(pdf) -> tuple[str, str]:
+    """Return (body, full): body without page footers, full with everything."""
+    body_lines: list[str] = []
+    full_lines: list[str] = []
+    for page in pdf.pages:
+        for line in (page.extract_text() or "").splitlines():
+            full_lines.append(line)
+            if not _PAGE_FOOTER.match(line.strip()):
+                body_lines.append(line)
+    return squash(" ".join(body_lines)), squash(" ".join(full_lines))
 
-    header = normalize_name(text[:600])
+
+_SOCIAL_NAME = re.compile(r"^(?P<social>.+?)\s+registrad[oa](?:\(a\))?\s+civilmente\s+como\s+(?P<civil>.+)$",
+                          re.I)
+
+
+def _split_social(name: str) -> tuple[str, str]:
+    """SEI shows a social name as "Social registrado(a) civilmente como Civil"."""
+    m = _SOCIAL_NAME.match(name)
+    if m:
+        return squash(m.group("social")), squash(m.group("civil"))
+    return name, ""
+
+
+def parse_signature_block(block: str) -> Signature | None:
+    """Parse the text that follows "Documento assinado eletronicamente por"."""
+    for marker in _TAIL_MARKERS:
+        block = block.split(marker, 1)[0]
+    block = block.strip()
+    m = _BLOCK.match(block)
+    if m:
+        d = br_to_iso(m.group("d"))
+        hm = f"{int(m.group('t')):02d}:{m.group('m')}"
+        signed = f"{d}T{hm}" if d else None
+        name, civil = _split_social(squash(m.group("name")))
+        return Signature(name, _fix_hyphen_wrap(squash(m.group("role"))), signed, block, civil)
+    m = _BLOCK_NO_DATE.match(block)
+    if m and m.group("name").strip():
+        name, civil = _split_social(squash(m.group("name")))
+        return Signature(name, _fix_hyphen_wrap(squash(m.group("role"))), None, block, civil)
+    return None
+
+
+def parse_attendance(path: str | Path) -> AttendanceList:
+    """Parse a SEI "Lista de Presença" PDF.
+
+    The text is cut into signature blocks at each "Documento assinado
+    eletronicamente por", and every block is parsed on its own, so a block
+    that cannot be read never borrows the date of the next one.
+    """
+    with pdfplumber.open(path) as pdf:
+        body, full = _clean_pages(pdf)
+
+    header = normalize_name(full[:600])
     if "LISTA DE PRESENCA" not in header:
         raise ParseError("not a 'Lista de Presença' document")
     right = RIGHT_VOICE if "APENAS A VOZ" in header else RIGHT_VOTE
+    warnings: list[str] = []
 
-    m = _SESSION.search(text)
-    if not m:
-        raise ParseError("could not find the meeting ('sessão ... nº N/AAAA') in the document")
-    session_type = m.group("type").lower()
-    number = int(m.group("num"))
-    year = int(m.group("year"))
-    council = squash(m.group("council"))
+    intro = body.split(_BLOCK_START, 1)[0]
+    m = _SESSION.search(intro) or _SESSION.search(body)
+    stated = None
+    sd = _STATED_DATE.search(intro)
+    if sd:
+        stated = br_to_iso(sd.group(1))
+    if m:
+        session_type = m.group("type").lower()
+        number: int | None = int(m.group("num"))
+        year: int | None = int(m.group("year"))
+        council = squash(m.group("council"))
+        track = True
+    else:
+        # A list that is not a numbered council session, e.g.
+        # "LISTA DE PRESENÇA (...) Reunião da Gestão do IME Local: ... Dia 06/08/2026".
+        after = re.split(r"LISTA DE PRESEN.A\s*\([^)]*\)", intro, maxsplit=1, flags=re.I)
+        rest = after[1] if len(after) > 1 else intro
+        title = re.split(r"\s+(?:Local:|Dia\s+\d|Data:|Estiveram)", rest, maxsplit=1)[0]
+        council = squash(title) or "Reunião"
+        session_type, number, year, track = "", None, None, False
+        warnings.append(f"no session number found; imported as “{council}” "
+                        "(absences are not counted for it)")
 
     sei = None
-    sm = _SEI.search(text)
+    sm = _SEI.search(full)
     if sm:
         sei = sm.group(1)
     else:
-        fm = re.search(r"\)\s+(\d{6,})\s+SEI\s", text)
+        fm = re.search(r"\)\s+(\d{6,})\s+SEI\s", full)
         if fm:
             sei = fm.group(1)
-    pm = _PROCESS.search(text) or re.search(r"SEI\s+([\d.]+/\d{4}-\d{2})", text)
+    pm = _PROCESS.search(full) or re.search(r"SEI\s+([\d.]+/\d{4}-\d{2})", full)
     process = pm.group(1) if pm else None
 
     sigs: list[Signature] = []
     seen: set[str] = set()
-    matched = 0
-    for sm in _SIG.finditer(text):
-        matched += 1
-        name = squash(sm.group("name"))
-        key = normalize_name(name)
+    blocks = body.split(_BLOCK_START)[1:]
+    for i, block in enumerate(blocks, 1):
+        sig = parse_signature_block(block)
+        if sig is None:
+            warnings.append(f"signature block {i} could not be read: {block[:80]!r}")
+            continue
+        if sig.signed_at is None:
+            warnings.append(f"signature of {sig.name} has no readable date/time")
+        key = normalize_name(sig.name)
         if key in seen:
+            warnings.append(f"{sig.name} signed more than once; the first signature is kept")
             continue
         seen.add(key)
-        d = br_to_iso(sm.group("d")) or ""
-        sigs.append(Signature(name, _fix_hyphen_wrap(squash(sm.group("role"))),
-                              f"{d}T{sm.group('t')}"))
+        sigs.append(sig)
 
-    warnings = []
-    blocks = text.count("Documento assinado eletronicamente por")
-    if blocks > matched:
-        warnings.append(f"{blocks - matched} signature block(s) could not be read")
-    if matched > len(sigs):
-        warnings.append(f"{matched - len(sigs)} repeated signature(s) ignored")
-    return AttendanceList(sei, process, right, session_type, number, year,
-                          council, sigs, warnings)
+    lst = AttendanceList(sei, process, right, session_type, number, year, council, sigs,
+                         stated, track, warnings)
+    if lst.year is None and lst.date:
+        lst.year = int(lst.date[:4])
+    for s in lst.late_signatures:
+        warnings.append(f"{s.name} signed on another day ({s.signed_at.replace('T', ' ')}); "
+                        f"meeting date is {lst.date}")
+    return lst

@@ -87,6 +87,7 @@ EXPORT_CHOICES = [
     ("Attendance grid (selected year)", "attendance-year"),
     ("Attendance grid (all years)", "attendance"),
     ("Attendance records (one row per person/meeting)", "records"),
+    ("Signatures as printed (date and time of each, per document)", "signatures"),
     ("Justification codes", "codes"),
 ]
 
