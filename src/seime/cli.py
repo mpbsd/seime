@@ -35,13 +35,14 @@ def build_parser() -> argparse.ArgumentParser:
     exp = sub.add_parser("export", help="export to .csv or .ods")
     exp.add_argument("path", help="output file (.csv or .ods)")
     exp.add_argument("--what", default="all",
-                     choices=["all", "employees", "attendance", "records", "signatures", "codes"])
+                     choices=["all", "employees", "attendance", "records", "signatures", "quorum", "codes"])
     exp.add_argument("--year", type=int, default=None)
 
     cfg = sub.add_parser("config", help="show or change settings stored in the database")
-    cfg.add_argument("key", nargs="?", choices=["grace"],
-                     help="grace: how long after the meeting day a signature is on time")
-    cfg.add_argument("value", nargs="?", help="e.g. 0 (default), 12h, 1d")
+    cfg.add_argument("key", nargs="?", choices=["grace", "quorum"],
+                     help="grace: how long after the meeting day a signature is on time; "
+                          "quorum: signatures needed for a valid meeting")
+    cfg.add_argument("value", nargs="?", help="grace: 0 (default), 12h, 1d · quorum: 50%%+1 (default), 60%%, 2/3, 40")
 
     sub.add_parser("tui", help="open the user interface (default)")
     return p
@@ -114,12 +115,21 @@ def main(argv: list[str] | None = None) -> int:
             from .db import format_grace, parse_grace
 
             if args.value is not None:
+                if args.key is None:
+                    print("seime: give the setting name: grace or quorum", file=sys.stderr)
+                    return 1
                 try:
-                    db.set_grace_hours(parse_grace(args.value))
+                    if args.key == "grace":
+                        db.set_grace_hours(parse_grace(args.value))
+                    else:
+                        db.set_quorum_rule(args.value)
                 except ValueError as exc:
                     print(f"seime: {exc}", file=sys.stderr)
                     return 1
-            print(f"grace = {format_grace(db.grace_hours)}")
+            if args.key in (None, "grace"):
+                print(f"grace = {format_grace(db.grace_hours)}")
+            if args.key in (None, "quorum"):
+                print(f"quorum = {db.quorum_rule}")
             return 0
         from .app import SeimeApp
 

@@ -125,6 +125,21 @@ def signatures_table(db: Database, year: int | None = None) -> Table:
     return Table("Assinaturas", headers, rows)
 
 
+def quorum_table(db: Database, year: int | None = None) -> Table:
+    headers = ["Órgão", "Reunião", "Tipo", "Data", "Processo", "Membros esperados",
+               "Assinaturas no prazo", "Necessárias", "Regra", "Quórum",
+               "Não contadas (externos/não membros)"]
+    rows = []
+    for m in reversed(db.meetings(year)):
+        q = db.quorum(m["id"])
+        if q is None:
+            continue
+        rows.append([m["council"], meeting_label(m), m["session_type"], iso_to_br(m["date"]),
+                     m["process"] or "", q["base"], q["signed"], q["required"], q["rule"],
+                     "sim" if q["ok"] else "NÃO", q["others"]])
+    return Table("Quórum", headers, rows)
+
+
 def codes_table(db: Database) -> Table:
     return Table("Códigos", ["Código", "Descrição"],
                  [[c["code"], c["description"]] for c in db.codes()])
@@ -194,7 +209,7 @@ def write_ods(path: str | Path, tables: list[Table]) -> Path:
 def all_tables(db: Database) -> list[Table]:
     tables = [employees_table(db)]
     tables += [year_table(db, y, c) for y in db.years() for c in db.councils(y)]
-    tables += [records_table(db), signatures_table(db), codes_table(db)]
+    tables += [quorum_table(db), records_table(db), signatures_table(db), codes_table(db)]
     return tables
 
 
@@ -218,11 +233,13 @@ def export(db: Database, path: str | Path, what: str = "all", year: int | None =
         tables = [year_table(db, y, c) for y in years for c in db.councils(y)
                   if council is None or c == council]
         if fmt == ".ods":
-            tables += [records_table(db, year), signatures_table(db, year)]
+            tables += [quorum_table(db, year), records_table(db, year), signatures_table(db, year)]
     elif what == "records":
         tables = [records_table(db, year)]
     elif what == "signatures":
         tables = [signatures_table(db, year)]
+    elif what == "quorum":
+        tables = [quorum_table(db, year)]
     elif what == "codes":
         tables = [codes_table(db)]
     elif what == "all":

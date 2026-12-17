@@ -140,6 +140,32 @@ def parse_grace(text: str) -> int:
     return int(m.group(1) or 0) * 24 + int(m.group(2) or 0)
 
 
+DEFAULT_QUORUM = "50%+1"
+
+
+def quorum_required(rule: str, base: int) -> int:
+    """Signatures needed for *base* members under *rule*.
+
+    Rules: "50%+1" (half, rounded down, plus one: a majority), "60%"
+    (rounded up), "2/3" (rounded up), or a fixed number such as "40".
+    """
+    import math
+
+    r = rule.strip().replace(" ", "")
+    m = re.fullmatch(r"(\d+(?:[.,]\d+)?)%(?:\+(\d+))?", r)
+    if m:
+        pct = float(m.group(1).replace(",", "."))
+        if m.group(2) is not None:
+            return math.floor(base * pct / 100) + int(m.group(2))
+        return math.ceil(base * pct / 100)
+    m = re.fullmatch(r"(\d+)/(\d+)", r)
+    if m and int(m.group(2)):
+        return math.ceil(base * int(m.group(1)) / int(m.group(2)))
+    if r.isdigit():
+        return int(r)
+    raise ValueError(f"invalid quorum rule {rule!r} (examples: 50%+1, 60%, 2/3, 40)")
+
+
 def format_grace(hours: int) -> str:
     if hours == 0:
         return "0"
@@ -245,6 +271,44 @@ class Database:
             raise ValueError("the grace period cannot be negative")
         with self.conn:
             self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('grace_hours', ?)", (str(hours),))
+
+    @property
+    def quorum_rule(self) -> str:
+        row = self.conn.execute("SELECT value FROM meta WHERE key='quorum'").fetchone()
+        return row[0] if row else DEFAULT_QUORUM
+
+    def set_quorum_rule(self, rule: str) -> None:
+        rule = rule.strip().replace(" ", "") or DEFAULT_QUORUM
+        quorum_required(rule, 10)  # validate
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('quorum', ?)", (rule,))
+
+    def quorum(self, meeting_id: int) -> dict | None:
+        """Quorum of a meeting, or None if absences are not counted for it.
+
+        base: employees expected at the meeting (members on that date);
+        signed: those of them who signed the voz e voto list on time (late
+        signatures never count, even if accepted); others: on-time voz e voto
+        signatures that do not count (externals, non-members).
+        """
+        m = self.meeting(meeting_id)
+        if m is None or not m["track_absences"]:
+            return None
+        base_ids = {e["id"] for e in self.conn.execute("SELECT * FROM employees")
+                    if self._expected(e, m)}
+        signed = others = 0
+        for a in self.conn.execute(
+                "SELECT employee_id, signed_at FROM attendance WHERE meeting_id=? AND right_kind=?",
+                (meeting_id, RIGHT_VOTE)):
+            if self.is_late(a["signed_at"], m["date"]):
+                continue
+            if a["employee_id"] in base_ids:
+                signed += 1
+            else:
+                others += 1
+        required = quorum_required(self.quorum_rule, len(base_ids))
+        return dict(base=len(base_ids), required=required, signed=signed, others=others,
+                    ok=signed >= required, rule=self.quorum_rule)
 
     def deadline(self, meeting_date: str) -> datetime:
         """Last moment a signature counts as on time."""

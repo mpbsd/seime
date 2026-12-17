@@ -208,7 +208,7 @@ def render_review(person: str, meeting: str, signed: str, late_code: str,
 
 # ---------------------------------------------------------------- settings
 
-def render_settings(grace: str) -> str:
+def render_settings(grace: str, quorum: str = "50%+1") -> str:
     return (
         "# SEIME settings (stored in this database)\n"
         "#\n"
@@ -218,6 +218,14 @@ def render_settings(grace: str) -> str:
         "#   12h    until noon of the next day\n"
         "#   1d     until the end of the next day (also: 36h, 1d12h, ...)\n"
         f"grace: {grace}\n"
+        "\n"
+        "# Quorum: signatures needed for a meeting to be valid, counted over the\n"
+        "# members expected at the meeting; only on-time 'voz e voto' signatures of\n"
+        "# those members count.\n"
+        "#   50%+1  half of the members (rounded down) plus one (default)\n"
+        "#   60%    60% of the members, rounded up;  2/3  two thirds, rounded up\n"
+        "#   40     a fixed number of signatures\n"
+        f"quorum: {quorum}\n"
     )
 
 
@@ -225,11 +233,15 @@ def parse_settings(text: str) -> dict:
     from .db import parse_grace
 
     kv = parse_kv(text)
-    unknown = set(kv) - {"grace"}
+    from .db import DEFAULT_QUORUM, quorum_required
+
+    unknown = set(kv) - {"grace", "quorum"}
     if unknown:
         raise EditError("unknown setting(s): " + ", ".join(sorted(unknown)))
+    quorum = kv.get("quorum", "").replace(" ", "") or DEFAULT_QUORUM
     try:
-        return {"grace_hours": parse_grace(kv.get("grace", "0"))}
+        quorum_required(quorum, 10)
+        return {"grace_hours": parse_grace(kv.get("grace", "0")), "quorum": quorum}
     except ValueError as exc:
         raise EditError(str(exc)) from exc
 

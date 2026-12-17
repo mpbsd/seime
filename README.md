@@ -1,7 +1,7 @@
 # SEIME
 
-A terminal application (built with [Textual](https://textual.textualize.io/))
-that reads two kinds of PDF and keeps their data in SQLite:
+A terminal application (built with [Textual][]) that reads two kinds of PDF
+files and keeps their data in SQLite:
 
 1. **Employees** — the SIGRH report *Demonstrativo de Pessoal Lotado*.
 2. **Meeting attendance** — SEI *Lista de Presença* documents (both
@@ -62,7 +62,7 @@ Navigation follows vim everywhere: no command uses `h` `j` `k` `l`.
 | `i`         | Import employees PDF (staff report)                                                                                                         |
 | `a`         | Import attendance PDFs (listas de presença) — both take a file, a directory or a glob; Tab completes paths; the dialog can also auto-detect |
 | `x`         | Export (`.ods` or `.csv`, chosen by the file extension)                                                                                     |
-| `s`         | Settings in `$EDITOR` (grace period for signatures)                                                                                         |
+| `s`         | Settings in `$EDITOR` (grace period for signatures, quorum rule)                                                                            |
 | `q`         | Quit · `Ctrl+P` opens the command palette                                                                                                   |
 
 | Employees     |                                                                                                        |
@@ -92,9 +92,10 @@ date). The tree groups meetings by year and body (Conselho Diretor, …).
 | ---           | ---                                                                     |
 | `e` / `Enter` | Edit the whole code list in `$EDITOR` (`OLD>NEW` renames a code in use) |
 
-Default codes: `TAR` assinatura tardia (set automatically, see below), `FER` férias, `LIC` licença, `AFA` afastamento, `SER` em
-serviço/representação, `AUL` aula no horário, `BAN` banca/evento, `OUT` outro.
-Change them to whatever the council adopts.
+Default codes: `TAR` assinatura tardia (set automatically, see below), `FER`
+férias, `LIC` licença, `AFA` afastamento, `SER` em serviço/representação, `AUL`
+aula no horário, `BAN` banca/evento, `OUT` outro. Change them to whatever the
+council adopts.
 
 ### Command line
 
@@ -106,6 +107,8 @@ seime export ~/2026.csv --what attendance --year 2026
 seime export ~/registros.csv --what records
 seime export ~/assinaturas.csv --what signatures   # every signature, date and time
 seime config grace 12h                  # grace period for late signatures (default 0)
+seime config quorum 2/3                 # quorum rule (default 50%+1)
+seime export ~/quorum.csv --what quorum
 ```
 
 ## How the data is matched
@@ -139,6 +142,15 @@ seime config grace 12h                  # grace period for late signatures (defa
   until noon of the next day, `1d` until the end of the next day, and so on.
   Change it with `s` in the TUI or `seime config grace 12h`; the grid is
   recomputed at once (decisions you already made are kept).
+* **Quorum**: a meeting needs, by default, **50% + 1** of the members expected
+  at it (the people counted absent when they do not sign). Only *on-time* voz
+  e voto signatures of those members count: late signatures never count, even
+  after you accept them, and externals (students, other units) do not count.
+  Meetings below quorum are marked ✗ in the tree and listed in the year
+  header; each meeting shows *signed / members / required*. The rule is
+  adjustable with `s` or `seime config quorum RULE`: `50%+1`, `60%` (rounded
+  up), `2/3` (rounded up) or a fixed number such as `40`. The *Quórum* sheet of
+  the export has the numbers of every meeting.
 * Lists without a session number (e.g. *Reunião da Gestão do IME*) are imported
   as their own body in the tree, without counting absences (change it with `e`,
   *count_absences*).
@@ -185,3 +197,5 @@ Real PDFs contain personal data: keep them out of the repository
 ## License
 
 MIT
+
+[Textual]: https://textual.textualize.io/

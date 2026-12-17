@@ -83,7 +83,7 @@ def test_export(tmp_path):
     ods = export(db, tmp_path / "x.ods")
     assert ods[0].stat().st_size > 0
     csvs = export(db, tmp_path / "x.csv")
-    assert len(csvs) == 5  # employees, grid, records, signatures, codes
+    assert len(csvs) == 6  # employees, grid, quorum, records, signatures, codes
     one = export(db, tmp_path / "e.csv", "employees")[0]
     assert one.read_text().startswith("Matrícula,Nome")
 
@@ -234,6 +234,40 @@ def test_grace_period(tmp_path):
     assert db.is_late("2026-12-11T12:00", "2026-12-10") is True
     db.set_grace_hours(0)
     assert status_of() == "TAR"
+
+
+def test_quorum_rules():
+    from seime.db import quorum_required
+
+    assert [quorum_required("50%+1", n) for n in (103, 104, 3, 0)] == [52, 53, 2, 1]
+    assert quorum_required("60%", 10) == 6 and quorum_required("60%", 11) == 7
+    assert quorum_required("2/3", 100) == 67 and quorum_required("40", 103) == 40
+    with pytest.raises(ValueError):
+        quorum_required("most", 10)
+
+
+def test_quorum_of_meeting(tmp_path):
+    db = make_db(tmp_path)  # members at 26/03: Ana and João (Novato admitted later)
+    m = db.meetings()[0]
+    q = db.quorum(m["id"])
+    # base 2 -> 50%+1 = 2; only Ana signed (the external student does not count)
+    assert (q["base"], q["required"], q["signed"], q["others"], q["ok"]) == (2, 2, 1, 1, False)
+    db.set_quorum_rule("50%")
+    assert db.quorum(m["id"])["ok"] is True
+    db.set_quorum_rule("50%+1")
+    # late signatures never count, even when accepted
+    lst = _list(430, "P-5", "2026-12-10", ["Ana Maria Souza", "João Pereira"])
+    lst.signatures[1].signed_at = "2026-12-12T10:00"
+    db.import_attendance(lst)
+    m430 = next(x for x in db.meetings() if x["number"] == 430)
+    joao = db.find_person("João Pereira")["id"]
+    db.set_review(m430["id"], joao, "P")
+    q = db.quorum(m430["id"])
+    assert (q["signed"], q["required"], q["ok"]) == (1, 2, False)
+    db.set_grace_hours(48)
+    assert db.quorum(m430["id"])["ok"] is True
+    with pytest.raises(ValueError):
+        db.set_quorum_rule("lots")
 
 
 def test_migration_from_v1(tmp_path):

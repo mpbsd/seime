@@ -287,6 +287,9 @@ class AttendanceScreen(Screen):
                     if dup:
                         label.stylize("bold red")
                         label.append(" ⚠")
+                    q = self.db.quorum(m["id"])
+                    if q and not q["ok"]:
+                        label.append(" ✗", style="bold red")
                     cnode.add_leaf(label, data={"meeting": m["id"], "year": y, "council": c})
             if self.year == y and self.council is None and councils:
                 self.council = councils[0]
@@ -315,6 +318,15 @@ class AttendanceScreen(Screen):
             return ""
         day, _, hm = signed_at.partition("T")
         return f"{iso_to_br(day)} {hm}"
+
+    def _below_quorum(self, meetings) -> str:
+        bad = []
+        for m in meetings:
+            q = self.db.quorum(m["id"])
+            if q and not q["ok"]:
+                num = "s/n" if m["number"] is None else m["number"]
+                bad.append(f"{num} ({q['signed']}/{q['required']})")
+        return f" · [b red]✗ below quorum: {', '.join(bad)}[/]" if bad else " · [green]✓ all with quorum[/]"
 
     def _grace_label(self) -> str:
         from .db import format_grace
@@ -380,7 +392,8 @@ class AttendanceScreen(Screen):
             f"[b]{council or ''} — {year}[/b] · {len(meetings)} meeting(s) · {len(rows)} people"
             f"{' (only with absences)' if self.only_absent else ''}"
             f"{f' · [b magenta]{late} late signature(s) to review[/]' if late else ''}"
-            f" · grace period: {self._grace_label()}\n"
+            f" · grace period: {self._grace_label()} · quorum {self.db.quorum_rule}"
+            f"{self._below_quorum(meetings)}\n"
             "[b green]09:25[/]=signed at  [green]v09:25[/]=apenas voz  "
             f"[b magenta]{lc}[/]=late signature  [green]10/12✓[/]=late, accepted  "
             "[b red]F[/]=falta  [b yellow]FER[/]=justificada  [dim]·[/]=não esperado")
@@ -447,8 +460,16 @@ class AttendanceScreen(Screen):
                     if m["track_absences"] else " · absences not counted for this meeting")
         late = (f" · [b magenta]{counts['late']} {lc}[/] (late signatures to review: c)"
                 if counts["late"] else "")
+        q = self.db.quorum(meeting_id)
+        if q:
+            mark = "[b green]✓ quorum[/]" if q["ok"] else "[b red]✗ BELOW QUORUM[/]"
+            extra = f", +{q['others']} not counted (externals/non-members)" if q["others"] else ""
+            quorum = (f"\n{mark}: {q['signed']} on-time signatures of {q['base']} members, "
+                      f"{q['required']} required ({q['rule']}){extra}")
+        else:
+            quorum = ""
         self.query_one("#info", Static).update(
-            f"{title}\nProcesso {m['process'] or '—'} · {docs or 'no documents'}\n"
+            f"{title}\nProcesso {m['process'] or '—'} · {docs or 'no documents'}{quorum}\n"
             f"[b green]{counts['p']}[/] voz e voto · [b green]{counts['v']}[/] apenas voz"
             f"{absences}{late}{warn}")
 
@@ -709,13 +730,17 @@ class SeimeApp(App):
         from .db import format_grace
 
         before = self.db.grace_hours
-        data = self.edit_loop(editing.render_settings(format_grace(before)),
+        before_q = self.db.quorum_rule
+        data = self.edit_loop(editing.render_settings(format_grace(before), before_q),
                               editing.parse_settings)
         if not data:
             return
         self.db.set_grace_hours(data["grace_hours"])
+        self.db.set_quorum_rule(data["quorum"])
         if data["grace_hours"] != before:
             self.notify(f"Grace period: {format_grace(data['grace_hours'])} after the meeting day")
+        if data["quorum"] != before_q:
+            self.notify(f"Quorum: {data['quorum']}")
         self._refresh_current()
 
     # -- import ------------------------------------------------------------
