@@ -1,0 +1,71 @@
+# Test on every push and pull request; publish to PyPI on every push to main.
+#
+# Versions come from git tags (hatch-vcs):
+#   tag v0.2.0          -> 0.2.0        (a normal release; push the tag)
+#   commits after it    -> 0.2.1.devN   (a pre-release; `pip install seime`
+#                                        ignores these unless --pre is given)
+#
+# Publishing uses PyPI "trusted publishing": no token is stored. Set it up once at
+# https://pypi.org/manage/account/publishing/ with
+#   owner/repository = <you>/seime, workflow = publish.yml, environment = pypi
+
+name: test and publish
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # full history: hatch-vcs needs the tags
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e '.[dev]'
+      - run: pytest -q
+
+  build:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install build twine
+      - run: python -m build
+      - run: twine check dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write             # required for trusted publishing
+    concurrency:
+      group: pypi                 # one upload at a time
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true     # a tag and its commit may build the same version

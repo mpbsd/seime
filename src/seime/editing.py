@@ -1,0 +1,223 @@
+"""Editing records in $VISUAL / $EDITOR / vim.
+
+Records are written to a temporary file as ``key: value`` lines (``#`` starts a
+comment), the editor is run, and the file is parsed back.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+import subprocess
+import tempfile
+from typing import Iterable
+
+from .textutil import iso_to_br, parse_any_date
+
+
+class EditError(ValueError):
+    pass
+
+
+def editor_command() -> list[str]:
+    for var in ("VISUAL", "EDITOR"):
+        value = os.environ.get(var)
+        if value:
+            return shlex.split(value)
+    for candidate in ("vim", "nvim", "vi", "nano"):
+        if shutil.which(candidate):
+            return [candidate]
+    raise EditError("no editor found: set $VISUAL or $EDITOR")
+
+
+def run_editor(text: str, suffix: str = ".txt") -> str:
+    """Open *text* in the user's editor and return the edited text."""
+    fd, path = tempfile.mkstemp(prefix="seime-", suffix=suffix)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        subprocess.run([*editor_command(), path], check=False)
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    finally:
+        os.unlink(path)
+
+
+def parse_kv(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if ":" not in line:
+            raise EditError(f"line {n}: expected 'key: value', got {raw!r}")
+        key, value = line.split(":", 1)
+        out[key.strip().lower()] = value.strip()
+    return out
+
+
+def _yes(value: str) -> int:
+    v = value.strip().lower()
+    if v in {"1", "y", "yes", "s", "sim", "true", "x"}:
+        return 1
+    if v in {"0", "n", "no", "nao", "não", "false", ""}:
+        return 0
+    raise EditError(f"expected yes/no, got {value!r}")
+
+
+# ------------------------------------------------------------------ employees
+
+EMPLOYEE_TEMPLATE = [
+    ("matricula", "Matrícula (empty for people outside the staff report)"),
+    ("name", "Nome"),
+    ("birth_date", "Data de nascimento (dd/mm/aaaa)"),
+    ("admission_date", "Data de admissão (dd/mm/aaaa)"),
+    ("separation_date", "Data de desligamento (dd/mm/aaaa)"),
+    ("cargo", None),
+    ("categoria", None),
+    ("escolaridade", None),
+    ("localizacao", None),
+    ("regime", "Regime jurídico"),
+    ("situacao", None),
+    ("unit", "Unidade"),
+    ("member", "Member of the council — counted as absent when missing (yes/no)"),
+    ("active", "Listed in the latest staff report (yes/no)"),
+    ("notes", None),
+]
+_DATES = {"birth_date", "admission_date", "separation_date", "inactive_since"}
+_BOOLS = {"member", "active"}
+
+
+def render_employee(emp: dict | None) -> str:
+    emp = dict(emp or {})
+    lines = ["# Edit the employee and save. Lines starting with # are ignored.",
+             "# Empty the 'name' line to cancel.", ""]
+    for key, help_ in EMPLOYEE_TEMPLATE:
+        value = emp.get(key)
+        if key in _DATES:
+            value = iso_to_br(value)
+        elif key in _BOOLS:
+            value = "yes" if (value if value is not None else 1) else "no"
+        if help_:
+            lines.append(f"# {help_}")
+        lines.append(f"{key}: {'' if value is None else value}")
+    return "\n".join(lines) + "\n"
+
+
+def parse_employee(text: str) -> dict | None:
+    """Return the edited fields, or ``None`` if the user cancelled."""
+    kv = parse_kv(text)
+    if not kv.get("name"):
+        return None
+    known = {k for k, _ in EMPLOYEE_TEMPLATE}
+    unknown = set(kv) - known
+    if unknown:
+        raise EditError("unknown field(s): " + ", ".join(sorted(unknown)))
+    out: dict = {}
+    for key, value in kv.items():
+        if key in _DATES:
+            try:
+                out[key] = parse_any_date(value)
+            except ValueError as exc:
+                raise EditError(f"{key}: {exc}") from exc
+        elif key in _BOOLS:
+            out[key] = _yes(value)
+        else:
+            out[key] = value
+    if out.get("matricula") == "":
+        out["matricula"] = None
+    return out
+
+
+# ---------------------------------------------------------------- meetings
+
+def render_meeting(m: dict) -> str:
+    return (
+        "# Edit the meeting and save. Lines starting with # are ignored.\n"
+        f"council: {m.get('council') or ''}\n"
+        f"number: {m.get('number') or ''}\n"
+        f"year: {m.get('year') or ''}\n"
+        "# ordinária / extraordinária\n"
+        f"session_type: {m.get('session_type') or ''}\n"
+        "# dd/mm/aaaa\n"
+        f"date: {iso_to_br(m.get('date'))}\n"
+        f"process: {m.get('process') or ''}\n"
+        f"notes: {m.get('notes') or ''}\n"
+    )
+
+
+def parse_meeting(text: str) -> dict:
+    kv = parse_kv(text)
+    out: dict = {}
+    for key, value in kv.items():
+        if key in {"number", "year"}:
+            try:
+                out[key] = int(value)
+            except ValueError as exc:
+                raise EditError(f"{key} must be a number") from exc
+        elif key == "date":
+            try:
+                out[key] = parse_any_date(value)
+            except ValueError as exc:
+                raise EditError(str(exc)) from exc
+        elif key in {"council", "session_type", "process", "notes"}:
+            out[key] = value
+        else:
+            raise EditError(f"unknown field {key!r}")
+    return out
+
+
+# --------------------------------------------------------------- justification
+
+def render_justification(person: str, meeting: str, codes: Iterable[tuple[str, str]],
+                         code: str = "", note: str = "") -> str:
+    lines = [f"# Justification for {person}", f"# {meeting}",
+             "# Leave 'code' empty to remove the justification.", "#",
+             "# Codes:"]
+    lines += [f"#   {c:<6} {d}" for c, d in codes]
+    lines += ["", f"code: {code}", f"note: {note}", ""]
+    return "\n".join(lines)
+
+
+def parse_justification(text: str) -> tuple[str, str]:
+    kv = parse_kv(text)
+    return kv.get("code", "").upper(), kv.get("note", "")
+
+
+# ---------------------------------------------------------------- codes
+
+def render_codes(codes: Iterable[tuple[str, str]]) -> str:
+    lines = [
+        "# Justification codes: one per line, CODE followed by its description.",
+        "# To rename a code that is already in use, write OLD>NEW description.",
+        "# Codes in use cannot be deleted.",
+        "",
+    ]
+    lines += [f"{c:<8}{d}" for c, d in codes]
+    return "\n".join(lines) + "\n"
+
+
+def parse_codes(text: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Return (codes, renames)."""
+    codes: list[tuple[str, str]] = []
+    renames: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        head, _, desc = line.partition(" ")
+        head = head.strip()
+        if ">" in head:
+            old, new = (s.strip().upper() for s in head.split(">", 1))
+            renames.append((old, new))
+            head = new
+        code = head.upper()
+        if not code.replace("_", "").replace("-", "").isalnum():
+            raise EditError(f"line {n}: invalid code {head!r}")
+        if code in seen:
+            raise EditError(f"line {n}: code {code} repeated")
+        seen.add(code)
+        codes.append((code, desc.strip()))
+    return codes, renames

@@ -1,0 +1,62 @@
+[build-system]
+requires = ["hatchling>=1.21", "hatch-vcs>=0.4"]
+build-backend = "hatchling.build"
+
+[project]
+name = "seime"
+dynamic = ["version"]
+description = "Terminal app (Textual) for staff lists and meeting attendance extracted from SEI/SIGRH PDF files"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Your Name", email = "you@example.com" }]
+keywords = ["textual", "tui", "pdf", "attendance", "sei", "sigrh", "ufg"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console :: Curses",
+    "Intended Audience :: End Users/Desktop",
+    "Natural Language :: Portuguese (Brazilian)",
+    "Operating System :: POSIX",
+    "Programming Language :: Python :: 3",
+    "Topic :: Office/Business",
+]
+dependencies = [
+    "textual>=0.86",
+    "pdfplumber>=0.11",
+    "odfpy>=1.4",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "build", "twine"]
+
+[project.scripts]
+seime = "seime.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/your-user/seime"
+Issues = "https://github.com/your-user/seime/issues"
+
+# The version comes from git: a tag "v0.2.0" builds 0.2.0; each commit after
+# it builds 0.2.1.devN (unique, so every push can be uploaded to PyPI).
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.version.raw-options]
+local_scheme = "no-local-version"
+fallback_version = "0.0.0"   # building outside a git checkout
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/seime/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/seime"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/seime", "tests/*.py", "README.md", "LICENSE", "pyproject.toml"]
+# Real PDFs contain personal data: never ship them.
+exclude = ["tests/data", "*.pdf", "*.db"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

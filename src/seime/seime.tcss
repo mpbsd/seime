@@ -1,0 +1,71 @@
+/* SEIME layout and colours */
+
+.hidden {
+    display: none;
+}
+
+#search {
+    dock: top;
+    margin: 0 1;
+}
+
+.statusline {
+    height: 1;
+    padding: 0 1;
+    color: $text-muted;
+    background: $panel;
+}
+
+.info {
+    height: auto;
+    padding: 0 1;
+    background: $panel;
+}
+
+#meetings {
+    width: 30;
+    border-right: solid $primary;
+}
+
+#detail {
+    width: 1fr;
+}
+
+#grid {
+    height: 1fr;
+}
+
+/* Modal dialogs */
+
+ModalScreen {
+    align: center middle;
+}
+
+.dialog {
+    width: 80;
+    max-width: 95%;
+    height: auto;
+    padding: 1 2;
+    border: thick $primary;
+    background: $surface;
+}
+
+.dialog .title {
+    width: 100%;
+    margin-bottom: 1;
+    text-style: bold;
+}
+
+.dialog Input,
+.dialog Select {
+    margin-bottom: 1;
+}
+
+.dialog .buttons {
+    height: auto;
+    align-horizontal: right;
+}
+
+.dialog Button {
+    margin-left: 2;
+}

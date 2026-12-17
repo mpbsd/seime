@@ -1,147 +1,144 @@
 # SEIME
 
-Registrar em planilha a frequência dos servidores às reuniões do Conselho
-Diretor do [IME][]. Para tanto, o script capta informações de documentos
-(manualmente) baixados dos sistemas [SEI!][] e [SIGRH][]. Orgulhosamente livre
-de `IA`.
+A terminal application (built with [Textual](https://textual.textualize.io/))
+that reads two kinds of PDF and keeps their data in SQLite:
 
-## Estrutura
+1. **Employees** — the SIGRH report *Demonstrativo de Pessoal Lotado*.
+2. **Meeting attendance** — SEI *Lista de Presença* documents (both
+   *com direito a voz e voto* and *com direito apenas a voz*), made of
+   electronic-signature blocks.
 
-O projeto possui a seguinte estrutura:
+It shows who attended each meeting, who was absent, lets you justify absences
+with codes, and exports everything to CSV or ODS. Records are edited in your
+own editor (`$VISUAL`, `$EDITOR`, or vim).
 
-![Estrutura](figs/struct.png)
+## Install
 
-Todos os dados de entrada ficam armazenados na pasta `data`.
-
-- `data/json/staff.json`:
-
-    Este arquivo contém informações sobre os servidores, como matrícula `SIAPE`
-    e nome completo, além de armazenar datas em que a ausência do servidor à
-    reunião do Conselho Diretor esteja justificada. Não é necessário inserir as
-    férias dos servidores de forma manual pois o script as encontra a partir dos
-    documentos em `data/pdfs/sig`.
-
-- `data/json/table.json`:
-
-    Este arquivo contém a lista de todas as datas de reuniões do Conselho
-    Diretor para o ano corrente.
-
-- `data/pdfs/sei`:
-
-    É nesta pasta que se deve depositar as listas de presença dos conselheiros
-    com direito a voz e voto, baixadas do [SEI!][]. Os nomes escolhidos para os
-    documentos são irrelevantes, mas recomenda-se evitar nomes contendo espaços
-    em branco. Os documentos devem estar no formato PDF.
-
-- `data/pdfs/sig`:
-
-    É nesta pasta que se deve depositar as listas com os períodos de férias dos
-    servidores, baixadas do [SIGRH][]. Os nomes escolhidos para os documentos
-    são irrelevantes, mas recomenda-se evitar nomes contendo espaços em branco.
-    Os documentos devem estar no formato PDF.
-
-- `pkgs/regx.py`:
-
-    Este arquivo contém as expressões regulares usadas na captura de informações
-    presentes nos documentos em `data/pdfs/sei` e `data/pdfs/sig`.
-
-- `pkgs/date.py`:
-
-    Os sistemas [SEI!][] e [SIGRH][] exibem datas no formato `dd/mm/yyyy`. Logo,
-    este também é o formato padrão adotado neste projeto. Este arquivo contém
-    funções que convertem datas, no formato padrão, para o formato `yyyymmdd`.
-    Isto é útil pois, se o número inteiro `yyyymmdd` é menor que o número
-    inteiro `YYYYMMDD`, então a data `dd/mm/yyyy` precede cronologicamente a
-    data `DD/MM/YYYY`.
-
-- `pkgs/serv.py`:
-
-    Este arquivo contém funções que reúnem em um único objeto os dados
-    encontrados nos documentos em `data/pdfs/sei` e `data/pdfs/sig`. Com o
-    intuito de manter a experiência do usuário final tão simples quanto
-    possível, decidiu-se por expor apenas dois atributos deste objeto.
-
-    - **staff**: Contém todos os dados obtidos. Foi mantido aqui para permitir a
-      depuração do código.
-
-    - **sheet**: Para os usuários deste script este é com certeza o atributo
-      mais importante pois ele escreve os dados em uma planilha no padrão
-      [ODF][]. Tal planilha poderá ser encontrada na basta `brew` sob o nome de
-      `freq.ods`. Pode-se manipulá-la utilizando o [LibreOffice][].
-
-## Utilização
-
-Deve-se criar uma nova instância do objeto `SERV`, importado de `pkgs.serv`:
-
-```python3
-from pkgs.serv import SERV
-serv = SERV()
+```sh
+pipx install seime        # or: pip install seime
 ```
 
-Agora pode-se, por exemplo, visualizar a frequência dos servidores da maneira
-seguinte:
+Requires Python ≥ 3.10.
 
-```python3
-for siape in serv.staff.keys():
-   print(serv.staff[siape]["cd"])
+## Use
+
+```sh
+seime                     # open the TUI
+seime --db ~/ime.db       # use another database
 ```
 
-Se quiseres obter a lista dos servidores que não compareceram à reunião do
-Conselho Diretor do dia `28/02/2025`, poderias proceder assim:
+### Environment variables
 
-```python3
-for siape in serv.staff.keys():
-   if "28/02/2025" not in serv.staff[siape]["patch"]:
-       print(siape)
+| Variable           | Default                         |                                                                                                                                                                 |
+| ---                | ---                             | ---                                                                                                                                                             |
+| `SEIME_DB`         | `~/.local/share/seime/seime.db` | database file (`--db` overrides it; without either, `$XDG_DATA_HOME/seime/seime.db` is used, which is the default path when `XDG_DATA_HOME` is unset)           |
+| `SEIME_THEME`      | `textual-dark`                  | colour scheme (`--theme` overrides it); `seime --list-themes` lists them: `nord`, `gruvbox`, `dracula`, `tokyo-night`, `solarized-light`, `catppuccin-mocha`, … |
+| `VISUAL`, `EDITOR` | `vim`                           | editor used to edit records                                                                                                                                     |
+
+```sh
+export SEIME_DB=~/ufg/ime.db
+export SEIME_THEME=gruvbox
 ```
 
-Para gerar uma planilha com a frequência dos servidores, basta digitar:
+`Ctrl+P` → *Change theme* tries schemes live (for that session only).
 
-```python3
-serv.sheet
+### Keys
+
+| Everywhere  |                                                                                                                                             |
+| ---         | ---                                                                                                                                         |
+| `1` `2` `3` | Employees · Attendance · Justification codes                                                                                                |
+| `i`         | Import employees PDF (staff report)                                                                                                         |
+| `a`         | Import attendance PDFs (listas de presença) — both take a file, a directory or a glob; Tab completes paths; the dialog can also auto-detect |
+| `x`         | Export (`.ods` or `.csv`, chosen by the file extension)                                                                                     |
+| `q`         | Quit · `Ctrl+P` opens the command palette                                                                                                   |
+
+| Employees     |                                                                                                        |
+| ---           | ---                                                                                                    |
+| `Enter` / `e` | Edit in `$EDITOR`                                                                                      |
+| `n` / `d`     | New / delete                                                                                           |
+| `m`           | Toggle *member* (whether the person is expected at meetings; temporary contracts start as non-members) |
+| `t`           | Show everyone (also inactive employees and external signers)                                           |
+| `l`           | Link an external signer to an employee (merges their records)                                          |
+| `/`           | Search                                                                                                 |
+
+| Attendance       |                                                                               |
+| ---              | ---                                                                           |
+| tree on the left | years → meetings; a year shows the attendance grid, a meeting its roster      |
+| `j`              | Justify the absence under the cursor (opens `$EDITOR`; empty code removes it) |
+| `e`              | Edit meeting data (number, type, date, process…)                              |
+| `d`              | Delete meeting                                                                |
+| `f`              | Show only absences/justifications                                             |
+
+Grid symbols: **P** voz e voto · **V** apenas voz · **F** falta (absence) ·
+**CODE** justified · **·** not expected (not a member, or not yet admitted /
+already gone at that date).
+
+| Codes         |                                                                         |
+| ---           | ---                                                                     |
+| `e` / `Enter` | Edit the whole code list in `$EDITOR` (`OLD>NEW` renames a code in use) |
+
+Default codes: `FER` férias, `LIC` licença, `AFA` afastamento, `SER` em
+serviço/representação, `AUL` aula no horário, `BAN` banca/evento, `OUT` outro.
+Change them to whatever the council adopts.
+
+### Command line
+
+```sh
+seime import ~/Downloads/*.pdf          # kind detected automatically
+seime import relatorio.pdf --kind employees
+seime export ~/frequencia.ods           # everything, one sheet per table
+seime export ~/2026.csv --what attendance --year 2026
+seime export ~/registros.csv --what records
 ```
 
-no prompt de comando.
+## How the data is matched
 
-## Legenda
+* **Employees** are keyed by *matrícula*. Re-importing a newer report updates
+  them; employees of the same unit missing from the new report are marked
+  inactive (from the report date on), never deleted, so their history stays.
+  Only the *Servidores Lotados* table is read; rows split by a page break are
+  joined.
+* **Meetings** are identified by council + number + year
+  (`sessão ordinária nº 409/2026 do Conselho Diretor…`). Both lists of a
+  meeting (voz e voto, apenas voz) go to the same meeting; the meeting date is
+  the date of the earliest signature. If the two lists disagree on
+  ordinária/extraordinária, the voz-e-voto list wins and a warning is shown.
+* **Signatures** are matched to employees by name, ignoring accents and case.
+  Signers not found in the staff report (students, people from other units)
+  become *external* people; they appear when present but are never counted as
+  absent. If one later shows up in a staff report under the same name, it is
+  merged automatically; otherwise use `l` to link it by hand.
+* A person is **expected** at a meeting if they are a member, were admitted
+  on or before the meeting date and had not left. Everyone expected who did not
+  sign is absent (`F`) unless justified.
+* Re-importing the same SEI document replaces what it contributed.
 
-Os códigos observados na planilha `brew/freq.ods` têm o seguinte significado:
+## Development
 
-- `1`: **presença**
-- `2`: **ausência sem justificativa**
-- `3`: **ausência com justificativa**
+```sh
+pip install -e '.[dev]'
+pytest                                  # unit + headless TUI tests
+SEIME_SAMPLES=~/pdfs pytest             # also run against real PDFs
+python -m build && twine check dist/*   # build locally
+```
 
-## Dependências
+### Releases
 
-O projeto foi escrito em [Python][] e utiliza as seguintes bibliotecas:
+The version comes from git tags (`hatch-vcs`). The GitHub workflow in
+`.github/workflows/publish.yml` runs the tests on every push and pull request
+and, on every push to `main`, uploads to PyPI:
 
-- Padrão:
+* `git tag v0.2.0 && git push --tags` publishes **0.2.0**, a normal release;
+* each commit after the tag publishes **0.2.1.devN**, a pre-release that
+  `pip install seime` skips unless `--pre` is given.
 
-  - datetime
-  - json
-  - logging
-  - os
-  - re
+One-time setup: create the project's *trusted publisher* on PyPI
+(owner/repo, workflow `publish.yml`, environment `pypi`) and an environment
+named `pypi` in the GitHub repository settings. No API token is needed.
 
-- De terceiros:
+Real PDFs contain personal data: keep them out of the repository
+(`tests/data/` is excluded from the sdist).
 
-  - black
-  - isort
-  - odfpy
-  - pandas
-  - pdfplumber
-  - unidecode
+## License
 
-## Agradecimentos
-
-Este script só existe graças à maravilhosa comunidade de usuários de [Python][],
-que desenvolve não apenas a linguagem mas também seu vasto ecossistema de
-bibliotecas. Existe uma biblioteca para cada necessidade! À vocês a nossa mais
-sincera gratidão.
-
-[IME]: https://ime.ufg.br
-[LibreOffice]: https://www.libreoffice.org/
-[ODF]: https://en.wikipedia.org/wiki/OpenDocument
-[Python]: https://python.org
-[SEI!]: https://sei.ufg.br
-[SIGRH]: https://sigrh.sistemas.ufg.br/sigrh/public/home.jsf
+MIT
