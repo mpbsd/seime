@@ -29,11 +29,11 @@ seime --db ~/ime.db       # use another database
 
 ### Environment variables
 
-| Variable | Default | |
-|---|---|---|
-| `SEIME_DB` | `~/.local/share/seime/seime.db` | database file (`--db` overrides it; without either, `$XDG_DATA_HOME/seime/seime.db` is used, which is the default path when `XDG_DATA_HOME` is unset) |
-| `SEIME_THEME` | `textual-dark` | colour scheme (`--theme` overrides it); `seime --list-themes` lists them: `nord`, `gruvbox`, `dracula`, `tokyo-night`, `solarized-light`, `catppuccin-mocha`, … |
-| `VISUAL`, `EDITOR` | `vim` | editor used to edit records |
+| Variable           | Default                         |                                                                                                                                                                 |
+| ---                | ---                             | ---                                                                                                                                                             |
+| `SEIME_DB`         | `~/.local/share/seime/seime.db` | database file (`--db` overrides it; without either, `$XDG_DATA_HOME/seime/seime.db` is used, which is the default path when `XDG_DATA_HOME` is unset)           |
+| `SEIME_THEME`      | `textual-dark`                  | colour scheme (`--theme` overrides it); `seime --list-themes` lists them: `nord`, `gruvbox`, `dracula`, `tokyo-night`, `solarized-light`, `catppuccin-mocha`, … |
+| `VISUAL`, `EDITOR` | `vim`                           | editor used to edit records                                                                                                                                     |
 
 ```sh
 export SEIME_DB=~/ufg/ime.db
@@ -46,47 +46,47 @@ export SEIME_THEME=gruvbox
 
 Navigation follows vim everywhere: no command uses `h` `j` `k` `l`.
 
-| Navigation | |
-|---|---|
-| `j` `k` | down / up (tables and the meeting tree) |
-| `h` `l` | left / right in the attendance grid; in the tree `h` closes a year, `l` opens it |
-| `l` in the tree, `h` on the first grid column | move between the tree and the grid (like `Ctrl+W h/l`) |
-| `g` `G` | first / last row |
-| `Ctrl+D` `Ctrl+U` · `Ctrl+F` `Ctrl+B` | half page / page down and up |
-| `0` `$` | first / last column |
-| `/` · `Esc` | search · clear the search and go back to the table |
+| Navigation                                    |                                                                                  |
+| ---                                           | ---                                                                              |
+| `j` `k`                                       | down / up (tables and the meeting tree)                                          |
+| `h` `l`                                       | left / right in the attendance grid; in the tree `h` closes a year, `l` opens it |
+| `l` in the tree, `h` on the first grid column | move between the tree and the grid (like `Ctrl+W h/l`)                           |
+| `g` `G`                                       | first / last row                                                                 |
+| `Ctrl+D` `Ctrl+U` · `Ctrl+F` `Ctrl+B`         | half page / page down and up                                                     |
+| `0` `$`                                       | first / last column                                                              |
+| `/` · `Esc`                                   | search · clear the search and go back to the table                               |
 
-| Everywhere | |
-|---|---|
-| `1` `2` `3` | Employees · Attendance · Justification codes |
-| `i` | Import employees PDF (staff report) |
-| `a` | Import attendance PDFs (listas de presença) — both take a file, a directory or a glob; Tab completes paths; the dialog can also auto-detect |
-| `x` | Export (`.ods` or `.csv`, chosen by the file extension) |
-| `q` | Quit · `Ctrl+P` opens the command palette |
+| Everywhere  |                                                                                                                                             |
+| ---         | ---                                                                                                                                         |
+| `1` `2` `3` | Employees · Attendance · Justification codes                                                                                                |
+| `i`         | Import employees PDF (staff report)                                                                                                         |
+| `a`         | Import attendance PDFs (listas de presença) — both take a file, a directory or a glob; Tab completes paths; the dialog can also auto-detect |
+| `x`         | Export (`.ods` or `.csv`, chosen by the file extension)                                                                                     |
+| `q`         | Quit · `Ctrl+P` opens the command palette                                                                                                   |
 
-| Employees | |
-|---|---|
-| `Enter` / `e` | Edit in `$EDITOR` |
-| `o` | New employee |
-| `D` | Delete (asks for confirmation) |
-| `m` | Toggle *member* (whether the person is expected at meetings; temporary contracts start as non-members) |
-| `t` | Show everyone (also inactive employees and external signers) |
-| `L` | Link an external signer to an employee (merges their records) |
+| Employees     |                                                                                                        |
+| ---           | ---                                                                                                    |
+| `Enter` / `e` | Edit in `$EDITOR`                                                                                      |
+| `o`           | New employee                                                                                           |
+| `D`           | Delete (asks for confirmation)                                                                         |
+| `m`           | Toggle *member* (whether the person is expected at meetings; temporary contracts start as non-members) |
+| `t`           | Show everyone (also inactive employees and external signers)                                           |
+| `L`           | Link an external signer to an employee (merges their records)                                          |
 
-| Attendance | |
-|---|---|
-| tree on the left | years → meetings; a year shows the attendance grid, a meeting its roster |
-| `c` | Justify ("change") the absence under the cursor (opens `$EDITOR`; empty code removes it) |
-| `e` | Edit meeting data (number, type, date, process…) |
-| `D` | Delete meeting (asks for confirmation) |
-| `f` | Show only absences/justifications |
+| Attendance       |                                                                                          |
+| ---              | ---                                                                                      |
+| tree on the left | years → meetings; a year shows the attendance grid, a meeting its roster                 |
+| `c`              | Justify ("change") the absence under the cursor (opens `$EDITOR`; empty code removes it) |
+| `e`              | Edit meeting data (number, type, date, process…)                                         |
+| `D`              | Delete meeting (asks for confirmation)                                                   |
+| `f`              | Show only absences/justifications                                                        |
 
 Grid symbols: **P** voz e voto · **V** apenas voz · **F** falta (absence) ·
 **CODE** justified · **·** not expected (not a member, or not yet admitted /
 already gone at that date).
 
-| Codes | |
-|---|---|
+| Codes         |                                                                         |
+| ---           | ---                                                                     |
 | `e` / `Enter` | Edit the whole code list in `$EDITOR` (`OLD>NEW` renames a code in use) |
 
 Default codes: `FER` férias, `LIC` licença, `AFA` afastamento, `SER` em
