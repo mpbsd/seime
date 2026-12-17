@@ -192,6 +192,48 @@ def parse_justification(text: str) -> tuple[str, str]:
     return kv.get("code", "").upper(), kv.get("note", "")
 
 
+# ---------------------------------------------------------- late signatures
+
+def render_review(person: str, meeting: str, signed: str, late_code: str,
+                  codes: Iterable[tuple[str, str]], decision: str = "", note: str = "") -> str:
+    lines = [f"# Late signature of {person}", f"# {meeting}", f"# Signed on {signed}", "#",
+             f"#   {late_code:<6} keep as late signature (counted apart)",
+             "#   P      accept as present",
+             "#   F      count as absent",
+             "#   or a justification code (counts as justified absence):"]
+    lines += [f"#   {c:<6} {d}" for c, d in codes if c != late_code]
+    lines += ["", f"code: {decision or late_code}", f"note: {note}", ""]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- settings
+
+def render_settings(grace: str) -> str:
+    return (
+        "# SEIME settings (stored in this database)\n"
+        "#\n"
+        "# Grace period for signatures: how long after the END of the meeting day a\n"
+        "# signature still counts as on time. Later ones get the late code (TAR).\n"
+        "#   0      only signatures made on the day of the meeting (default)\n"
+        "#   12h    until noon of the next day\n"
+        "#   1d     until the end of the next day (also: 36h, 1d12h, ...)\n"
+        f"grace: {grace}\n"
+    )
+
+
+def parse_settings(text: str) -> dict:
+    from .db import parse_grace
+
+    kv = parse_kv(text)
+    unknown = set(kv) - {"grace"}
+    if unknown:
+        raise EditError("unknown setting(s): " + ", ".join(sorted(unknown)))
+    try:
+        return {"grace_hours": parse_grace(kv.get("grace", "0"))}
+    except ValueError as exc:
+        raise EditError(str(exc)) from exc
+
+
 # ---------------------------------------------------------------- codes
 
 def render_codes(codes: Iterable[tuple[str, str]]) -> str:

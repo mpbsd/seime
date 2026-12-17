@@ -225,7 +225,7 @@ class EmployeesScreen(Screen):
 
 class AttendanceScreen(Screen):
     BINDINGS = [
-        Binding("c", "justify", "Justify"),
+        Binding("c", "justify", "Justify / review"),
         Binding("e", "edit_meeting", "Edit meeting"),
         Binding("D", "delete_meeting", "Delete meeting"),
         Binding("f", "filter_absent", "Only absences"),
@@ -316,6 +316,12 @@ class AttendanceScreen(Screen):
         day, _, hm = signed_at.partition("T")
         return f"{iso_to_br(day)} {hm}"
 
+    def _grace_label(self) -> str:
+        from .db import format_grace
+
+        g = self.db.grace_hours
+        return "meeting day only (s to change)" if g == 0 else f"{format_grace(g)} after the meeting day"
+
     @staticmethod
     def _name_width(employees) -> int:
         return min(45, max((len(e["name"]) for e in employees), default=10))
@@ -330,14 +336,15 @@ class AttendanceScreen(Screen):
 
     # -- year grid ---------------------------------------------------------
 
-    @staticmethod
-    def _cell(status: str, detail: dict | None) -> Text:
+    def _cell(self, status: str, detail: dict | None) -> Text:
         """Grid cell: the signing time for people present, else the status."""
+        if status == self.db.late_code and detail and detail.get("late"):
+            return Text(status, style="bold magenta")
         if status in (PRESENT, PRESENT_VOICE) and detail and detail.get("signed_at"):
             day, _, hm = detail["signed_at"].partition("T")
             prefix = "v" if status == PRESENT_VOICE else ""
-            if detail.get("late"):
-                return Text(f"{prefix}{day[8:10]}/{day[5:7]}!", style="bold magenta")
+            if detail.get("late"):  # late but accepted: show the day it was signed
+                return Text(f"{prefix}{day[8:10]}/{day[5:7]}✓", style="green")
             return Text(f"{prefix}{hm}", style="bold green" if status == PRESENT else "green")
         return status_text(status)
 
@@ -355,23 +362,28 @@ class AttendanceScreen(Screen):
         for m in meetings:
             num = "s/n" if m["number"] is None else str(m["number"])
             table.add_column(f"{num}\n{iso_to_br(m['date'])[:5]}", key=f"m{m['id']}")
-        for label, key in (("Pres.", "present"), ("Just.", "justified"), ("Faltas", "absent")):
+        for label, key in (("Pres.", "present"), ("Tard.", "late"), ("Just.", "justified"),
+                           ("Faltas", "absent")):
             table.add_column(label, key=key)
         for r in rows:
             e = r["employee"]
             table.add_row(e["matricula"] or "externo", e["name"],
                           *(self._cell(c, d) for c, d in zip(r["cells"], r["details"])),
-                          r["present"], r["justified"],
+                          r["present"],
+                          Text(str(r["late"]), style="bold magenta" if r["late"] else ""),
+                          r["justified"],
                           Text(str(r["absent"]), style="bold red" if r["absent"] else ""),
                           key=str(e["id"]))
-        late = sum(1 for r in rows for d in r["details"] if d and d.get("late"))
+        late = sum(r["late"] for r in rows)
+        lc = self.db.late_code
         self.query_one("#info", Static).update(
             f"[b]{council or ''} — {year}[/b] · {len(meetings)} meeting(s) · {len(rows)} people"
             f"{' (only with absences)' if self.only_absent else ''}"
-            f"{f' · [b magenta]{late} signed on another day[/]' if late else ''}\n"
-            "[b green]09:25[/] signed at · [green]v09:25[/] apenas voz · "
-            "[b magenta]13/11![/] signed on another day · [b red]F[/] falta · "
-            "[b yellow]FER…[/] justificada · [dim]·[/] não esperado   (c: justify)")
+            f"{f' · [b magenta]{late} late signature(s) to review[/]' if late else ''}"
+            f" · grace period: {self._grace_label()}\n"
+            "[b green]09:25[/]=signed at  [green]v09:25[/]=apenas voz  "
+            f"[b magenta]{lc}[/]=late signature  [green]10/12✓[/]=late, accepted  "
+            "[b red]F[/]=falta  [b yellow]FER[/]=justificada  [dim]·[/]=não esperado")
 
     # -- single meeting ---------------------------------------------------
 
@@ -382,14 +394,15 @@ class AttendanceScreen(Screen):
         self.meeting_id, self.year, self.council = meeting_id, m["year"], m["council"]
         rows = self.db.status(meeting_id)
         counts = {k: 0 for k in ("p", "v", "f", "j", "late")}
+        lc = self.db.late_code
         for r in rows:
             s = r["status"]
-            key = {PRESENT: "p", PRESENT_VOICE: "v", ABSENT: "f"}.get(s, "j")
+            key = {PRESENT: "p", PRESENT_VOICE: "v", ABSENT: "f", lc: "late"}.get(s, "j")
             counts[key] += 1
-            counts["late"] += bool(r.get("late"))
         if self.only_absent:
             rows = [r for r in rows if r["status"] not in (PRESENT, PRESENT_VOICE)]
         codes = {c["code"]: c["description"] for c in self.db.codes()}
+        lc = self.db.late_code
         table = self.query_one(DataTable)
         table.clear(columns=True)
         table.cursor_type = "row"
@@ -402,13 +415,19 @@ class AttendanceScreen(Screen):
         for r in rows:
             e = r["employee"]
             just = f"{r['code']} – {codes.get(r['code'], '')}" if r["code"] else ""
+            if r.get("late") and r.get("review") == "P":
+                just = "assinatura tardia aceita como presença"
+            elif r.get("late") and r.get("review") == "F":
+                just = "assinatura tardia contada como falta"
             if r["note"]:
                 just += f" ({r['note']})"
             signed = Text(self._signed(r["signed_at"]))
             if r.get("late"):
                 signed.stylize("bold magenta")
-                signed.append(" fora do dia")
-            table.add_row(status_text(r["status"]), e["matricula"] or "externo", e["name"],
+                signed.append(" tardia")
+            sit = (Text(r["status"], style="bold magenta") if r["status"] == lc
+                   else status_text(r["status"]))
+            table.add_row(sit, e["matricula"] or "externo", e["name"],
                           signed, r["role"] or e["cargo"], just, key=str(e["id"]))
         docs = ", ".join(f"SEI {d['sei']} ({'voz e voto' if d['right_kind'] == 'voz_voto' else 'voz'}:"
                          f" {d['signatures']})" for d in self.db.documents(meeting_id))
@@ -426,7 +445,8 @@ class AttendanceScreen(Screen):
                     "different process) — press e to correct the number.[/]")
         absences = (f" · [b yellow]{counts['j']}[/] justificadas · [b red]{counts['f']}[/] faltas"
                     if m["track_absences"] else " · absences not counted for this meeting")
-        late = f" · [b magenta]{counts['late']} signed on another day[/]" if counts["late"] else ""
+        late = (f" · [b magenta]{counts['late']} {lc}[/] (late signatures to review: c)"
+                if counts["late"] else "")
         self.query_one("#info", Static).update(
             f"{title}\nProcesso {m['process'] or '—'} · {docs or 'no documents'}\n"
             f"[b green]{counts['p']}[/] voz e voto · [b green]{counts['v']}[/] apenas voz"
@@ -455,6 +475,13 @@ class AttendanceScreen(Screen):
             return
         meeting_id, emp_id = target
         m, emp = self.db.meeting(meeting_id), self.db.employee(emp_id)
+        att = self.db.attendance_row(meeting_id, emp_id)
+        if att is not None:
+            if self.db.is_late(att["signed_at"], m["date"]):
+                self._review_late(m, emp, att)
+            else:
+                self.notify(f"{emp['name']} signed on the day of the meeting.", severity="warning")
+            return
         current = self.db.justification(meeting_id, emp_id)
         text = editing.render_justification(
             emp["name"], f"Sessão nº {m['number']}/{m['year']} de {iso_to_br(m['date'])}",
@@ -472,6 +499,33 @@ class AttendanceScreen(Screen):
             return
         try:
             self.db.set_justification(meeting_id, emp_id, *result)
+        except ValueError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        self._redraw_keep_cursor()
+
+    def _review_late(self, m, emp, att) -> None:
+        lc = self.db.late_code
+        rev = self.db.review(m["id"], emp["id"])
+        label = (f"Sessão nº {m['number']}/{m['year']}" if m["number"] is not None
+                 else m["council"]) + f" de {iso_to_br(m['date'])}"
+        text = editing.render_review(
+            emp["name"], label, self._signed(att["signed_at"]), lc,
+            [(c["code"], c["description"]) for c in self.db.codes()],
+            rev["decision"] if rev else "", rev["note"] if rev else "")
+        valid = {c["code"] for c in self.db.codes()} | {"P", "F", ""}
+
+        def parse(t: str) -> tuple[str, str]:
+            code, note = editing.parse_justification(t)
+            if code not in valid:
+                raise editing.EditError(f"unknown code {code!r} (use {lc}, P, F or a justification code)")
+            return code, note
+
+        result = self.app.edit_loop(text, parse)
+        if result is None:
+            return
+        try:
+            self.db.set_review(m["id"], emp["id"], *result)
         except ValueError as exc:
             self.notify(str(exc), severity="error")
             return
@@ -604,6 +658,7 @@ class SeimeApp(App):
         Binding("i", "import('employees')", "Import employees"),
         Binding("a", "import('attendance')", "Import attendance"),
         Binding("x", "export", "Export"),
+        Binding("s", "settings", "Settings"),
         Binding("q", "quit", "Quit"),
     ]
 
@@ -647,6 +702,21 @@ class SeimeApp(App):
             except editing.EditError as exc:
                 body = "\n".join(l for l in edited.splitlines() if not l.startswith("# ERROR:"))
                 text = f"# ERROR: {exc}\n# Fix it and save, or quit without saving to cancel.\n{body}\n"
+
+    # -- settings ----------------------------------------------------------
+
+    def action_settings(self) -> None:
+        from .db import format_grace
+
+        before = self.db.grace_hours
+        data = self.edit_loop(editing.render_settings(format_grace(before)),
+                              editing.parse_settings)
+        if not data:
+            return
+        self.db.set_grace_hours(data["grace_hours"])
+        if data["grace_hours"] != before:
+            self.notify(f"Grace period: {format_grace(data['grace_hours'])} after the meeting day")
+        self._refresh_current()
 
     # -- import ------------------------------------------------------------
 

@@ -60,12 +60,12 @@ def year_table(db: Database, year: int, council: str | None = None) -> Table:
     meetings, rows = db.year_matrix(year, council)
     headers = ["Matrícula", "Nome"]
     headers += [f"{meeting_label(m)} {iso_to_br(m['date'])}".strip() for m in meetings]
-    headers += ["Presenças", "Justificadas", "Faltas"]
+    headers += ["Presenças", "Tardias", "Justificadas", "Faltas"]
     out = []
     for r in rows:
         e = r["employee"]
         out.append([e["matricula"] or "", e["name"], *r["cells"],
-                    r["present"], r["justified"], r["absent"]])
+                    r["present"], r["late"], r["justified"], r["absent"]])
     title = f"Frequência {year}"
     if council:
         title = f"{short_council(council, 18)} {year}"
@@ -75,14 +75,16 @@ def year_table(db: Database, year: int, council: str | None = None) -> Table:
 def records_table(db: Database, year: int | None = None) -> Table:
     headers = ["Órgão", "Reunião", "Tipo", "Data da reunião", "Matrícula", "Nome", "Situação",
                "Direito", "Cargo/Função", "Data da assinatura", "Hora da assinatura",
-               "Assinatura fora do dia", "Justificativa", "Descrição", "Observação"]
+               "Assinatura tardia", "Justificativa", "Descrição", "Observação"]
     codes = {c["code"]: c["description"] for c in db.codes()}
     rows = []
     for m in reversed(db.meetings(year)):
         for r in db.status(m["id"]):
             e = r["employee"]
             st = r["status"]
-            if st == PRESENT:
+            if r.get("late") and st == db.late_code:
+                sit, right = "Assinatura tardia", ""
+            elif st == PRESENT:
                 sit, right = "Presente", "voz e voto"
             elif st == PRESENT_VOICE:
                 sit, right = "Presente", "apenas voz"
@@ -102,7 +104,7 @@ def signatures_table(db: Database, year: int | None = None) -> Table:
     """Every signature as printed in each document (audit trail)."""
     headers = ["Órgão", "Reunião", "Data da reunião", "Documento SEI", "Processo", "Lista",
                "Nome (como assinado)", "Matrícula", "Cargo/Função", "Data da assinatura",
-               "Hora da assinatura", "Assinatura fora do dia"]
+               "Hora da assinatura", "Assinatura tardia"]
     sql = """SELECT s.*, m.council, m.number, m.year, m.date AS mdate, d.process,
                     e.matricula
              FROM signatures s JOIN meetings m ON m.id = s.meeting_id
@@ -116,7 +118,7 @@ def signatures_table(db: Database, year: int | None = None) -> Table:
     rows = []
     for r in db.conn.execute(sql, args):
         sday, stime = split_signed(r["signed_at"])
-        late = bool(r["signed_at"] and r["mdate"] and r["signed_at"][:10] != r["mdate"])
+        late = db.is_late(r["signed_at"], r["mdate"])
         rows.append([r["council"], meeting_label(r), iso_to_br(r["mdate"]), r["sei"],
                      r["process"] or "", "voz e voto" if r["right_kind"] == "voz_voto" else "apenas voz",
                      r["name"], r["matricula"] or "", r["role"], sday, stime, "sim" if late else ""])

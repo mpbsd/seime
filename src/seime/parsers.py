@@ -276,9 +276,9 @@ class AttendanceList:
 
     @property
     def late_signatures(self) -> list[Signature]:
-        """Signatures made on a day other than the meeting date."""
+        """Signatures made on a day after the meeting date."""
         d = self.date
-        return [s for s in self.signatures if s.signed_at and d and s.signed_at[:10] != d]
+        return [s for s in self.signatures if s.signed_at and d and s.signed_at[:10] > d]
 
 
 _BLOCK_START = "Documento assinado eletronicamente por"
@@ -420,7 +420,4 @@ def parse_attendance(path: str | Path) -> AttendanceList:
                          stated, track, warnings)
     if lst.year is None and lst.date:
         lst.year = int(lst.date[:4])
-    for s in lst.late_signatures:
-        warnings.append(f"{s.name} signed on another day ({s.signed_at.replace('T', ' ')}); "
-                        f"meeting date is {lst.date}")
     return lst

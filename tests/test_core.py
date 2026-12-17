@@ -173,6 +173,68 @@ def test_late_signature_is_kept_and_flagged(tmp_path):
     sig = db.signatures(m["id"])
     assert [s["signed_at"] for s in sig] == ["2026-12-10T09:00", "2026-12-20T18:51"]
 
+    # counts as TAR until reviewed: neither present nor absent
+    joao = db.find_person("João Pereira")["id"]
+    assert st["JOÃO PEREIRA"]["status"] == "TAR"
+    _, rows = db.year_matrix(2026)
+    row = next(r for r in rows if r["employee"]["id"] == joao)
+    i = [m_["id"] for m_ in db.year_matrix(2026)[0]].index(m["id"])
+    assert row["cells"][i] == "TAR" and row["late"] == 1
+
+    def status_of():
+        return {r["employee"]["id"]: r["status"] for r in db.status(m["id"])}[joao]
+
+    db.set_review(m["id"], joao, "P")
+    assert status_of() == PRESENT
+    db.set_review(m["id"], joao, "F", "assinou dez dias depois")
+    assert status_of() == ABSENT
+    db.set_review(m["id"], joao, "SER")
+    assert status_of() == "SER"
+    db.set_review(m["id"], joao, "")
+    assert status_of() == "TAR"
+    with pytest.raises(ValueError):
+        db.set_justification(m["id"], db.find_person("Novato da Silva")["id"], "TAR")
+
+    # decisions survive re-importing the PDF
+    db.set_review(m["id"], joao, "P")
+    db.import_attendance(lst)
+    assert status_of() == PRESENT
+
+    # TAR cannot be removed, but can be renamed (decisions follow)
+    with pytest.raises(ValueError):
+        db.replace_codes([(c["code"], c["description"]) for c in db.codes() if c["code"] != "TAR"])
+    db.set_review(m["id"], joao, "")
+    db.rename_code("TAR", "ATR")
+    assert db.late_code == "ATR" and status_of() == "ATR"
+
+
+def test_grace_period(tmp_path):
+    from seime.db import format_grace, parse_grace
+
+    assert [parse_grace(x) for x in ("0", "12h", "1d", "1d12h", "36")] == [0, 12, 24, 36, 36]
+    assert format_grace(36) == "1d12h" and format_grace(0) == "0"
+    with pytest.raises(ValueError):
+        parse_grace("tomorrow")
+
+    db = make_db(tmp_path)
+    lst = _list(421, "P-4", "2026-12-10", ["Ana Maria Souza", "João Pereira"])
+    lst.signatures[1].signed_at = "2026-12-11T09:30"
+    assert db.grace_hours == 0
+    assert db.import_attendance(lst).late == 1  # next morning: late by default
+    m = next(m for m in db.meetings() if m["number"] == 421)
+    joao = db.find_person("João Pereira")["id"]
+
+    def status_of():
+        return {r["employee"]["id"]: r["status"] for r in db.status(m["id"])}[joao]
+
+    assert status_of() == "TAR"
+    assert db.is_late("2026-12-10T23:59", "2026-12-10") is False
+    db.set_grace_hours(12)  # until noon of the next day
+    assert status_of() == PRESENT
+    assert db.is_late("2026-12-11T12:00", "2026-12-10") is True
+    db.set_grace_hours(0)
+    assert status_of() == "TAR"
+
 
 def test_migration_from_v1(tmp_path):
     import sqlite3

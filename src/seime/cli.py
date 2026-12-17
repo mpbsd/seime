@@ -38,6 +38,11 @@ def build_parser() -> argparse.ArgumentParser:
                      choices=["all", "employees", "attendance", "records", "signatures", "codes"])
     exp.add_argument("--year", type=int, default=None)
 
+    cfg = sub.add_parser("config", help="show or change settings stored in the database")
+    cfg.add_argument("key", nargs="?", choices=["grace"],
+                     help="grace: how long after the meeting day a signature is on time")
+    cfg.add_argument("value", nargs="?", help="e.g. 0 (default), 12h, 1d")
+
     sub.add_parser("tui", help="open the user interface (default)")
     return p
 
@@ -105,6 +110,17 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_import(db, args)
         if args.command == "export":
             return cmd_export(db, args)
+        if args.command == "config":
+            from .db import format_grace, parse_grace
+
+            if args.value is not None:
+                try:
+                    db.set_grace_hours(parse_grace(args.value))
+                except ValueError as exc:
+                    print(f"seime: {exc}", file=sys.stderr)
+                    return 1
+            print(f"grace = {format_grace(db.grace_hours)}")
+            return 0
         from .app import SeimeApp
 
         SeimeApp(db, theme=args.theme).run()

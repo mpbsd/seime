@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Iterable
 
 from .parsers import RIGHT_VOICE, RIGHT_VOTE, AttendanceList, EmployeeReport
 from .textutil import iso_to_br, normalize_name
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -101,6 +102,18 @@ CREATE TABLE IF NOT EXISTS codes (
     description TEXT NOT NULL DEFAULT ''
 );
 
+-- Decisions about late signatures (signed on a day after the meeting).
+-- No row: the signature counts as the late code (TAR). decision is 'P'
+-- (accept as present), 'F' (count as absent) or a justification code.
+-- Kept apart from `attendance` so re-importing a PDF keeps the decisions.
+CREATE TABLE IF NOT EXISTS reviews (
+    meeting_id  INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    decision    TEXT NOT NULL,
+    note        TEXT DEFAULT '',
+    PRIMARY KEY (meeting_id, employee_id)
+);
+
 CREATE TABLE IF NOT EXISTS justifications (
     meeting_id  INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
     employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
@@ -109,6 +122,30 @@ CREATE TABLE IF NOT EXISTS justifications (
     PRIMARY KEY (meeting_id, employee_id)
 );
 """
+
+LATE_CODE = "TAR"
+DEFAULT_GRACE_HOURS = 0  # on time = signed on the day of the meeting
+
+
+def parse_grace(text: str) -> int:
+    """Grace period in hours from '0', '12h', '1d', '1d12h', '36' (hours)."""
+    t = text.strip().lower().replace(" ", "")
+    if not t:
+        return DEFAULT_GRACE_HOURS
+    if t.isdigit():
+        return int(t)
+    m = re.fullmatch(r"(?:(\d+)d)?(?:(\d+)h)?", t)
+    if not m or not any(m.groups()):
+        raise ValueError(f"invalid grace period {text!r} (examples: 0, 12h, 1d, 1d12h)")
+    return int(m.group(1) or 0) * 24 + int(m.group(2) or 0)
+
+
+def format_grace(hours: int) -> str:
+    if hours == 0:
+        return "0"
+    d, h = divmod(hours, 24)
+    return (f"{d}d" if d else "") + (f"{h}h" if h else "")
+LATE_DESCRIPTION = "Assinatura tardia (lista assinada depois do dia da reunião)"
 
 DEFAULT_CODES = [
     ("FER", "Férias"),
@@ -188,9 +225,36 @@ class Database:
             )
             if not self.conn.execute("SELECT 1 FROM codes LIMIT 1").fetchone():
                 self.conn.executemany("INSERT INTO codes VALUES (?, ?)", DEFAULT_CODES)
+            # The late-signature code always exists (it can be renamed, not removed).
+            self.conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('late_code', ?)",
+                              (LATE_CODE,))
+            self.conn.execute("INSERT OR IGNORE INTO codes VALUES (?, ?)",
+                              (self.late_code, LATE_DESCRIPTION))
 
     def close(self) -> None:
         self.conn.close()
+
+    @property
+    def grace_hours(self) -> int:
+        """How long after the end of the meeting day a signature is still on time."""
+        row = self.conn.execute("SELECT value FROM meta WHERE key='grace_hours'").fetchone()
+        return int(row[0]) if row else DEFAULT_GRACE_HOURS
+
+    def set_grace_hours(self, hours: int) -> None:
+        if hours < 0:
+            raise ValueError("the grace period cannot be negative")
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('grace_hours', ?)", (str(hours),))
+
+    def deadline(self, meeting_date: str) -> datetime:
+        """Last moment a signature counts as on time."""
+        return (datetime.fromisoformat(meeting_date) + timedelta(days=1, hours=self.grace_hours)
+                - timedelta(minutes=1))
+
+    @property
+    def late_code(self) -> str:
+        row = self.conn.execute("SELECT value FROM meta WHERE key='late_code'").fetchone()
+        return row[0] if row else LATE_CODE
 
     def _migrate(self) -> None:
         """Upgrade databases created by older versions."""
@@ -450,10 +514,6 @@ class Database:
             self.conn.execute("DELETE FROM attendance WHERE sei=?", (sei,))
             self.conn.execute("DELETE FROM signatures WHERE sei=?", (sei,))
             self.conn.execute("DELETE FROM documents WHERE sei=?", (sei,))
-            if old and not self.conn.execute(
-                    "SELECT 1 FROM documents WHERE meeting_id=?", (old["meeting_id"],)).fetchone():
-                self.conn.execute("DELETE FROM meetings WHERE id=? AND id NOT IN "
-                                  "(SELECT meeting_id FROM justifications)", (old["meeting_id"],))
 
             meeting_id = self._find_meeting(lst, res)
             if meeting_id is None:
@@ -529,7 +589,22 @@ class Database:
                 # Present people need no justification.
                 self.conn.execute("DELETE FROM justifications WHERE meeting_id=? AND employee_id=?",
                                   (meeting_id, pid))
-            res.late = len(lst.late_signatures)
+            # The document moved to another meeting: drop the old one if nothing
+            # else refers to it (other lists, justifications, reviews).
+            if old and old["meeting_id"] != meeting_id:
+                self.conn.execute(
+                    "DELETE FROM meetings WHERE id=? "
+                    "AND id NOT IN (SELECT meeting_id FROM documents) "
+                    "AND id NOT IN (SELECT meeting_id FROM justifications) "
+                    "AND id NOT IN (SELECT meeting_id FROM reviews)", (old["meeting_id"],))
+            mdate = self.meeting(meeting_id)["date"]
+            for sg in lst.signatures:
+                if self.is_late(sg.signed_at, mdate):
+                    res.late += 1
+                    res.warnings.append(
+                        f"{sg.name} signed late ({sg.signed_at.replace('T', ' ')}); "
+                        f"meeting date {iso_to_br(mdate)}, grace period "
+                        f"{format_grace(self.grace_hours)}")
         return res
 
     # ----------------------------------------------------------- justification
@@ -541,10 +616,16 @@ class Database:
         """Replace the code table. Codes in use cannot be removed."""
         codes = list(codes)
         new = {c for c, _ in codes}
-        used = {r[0] for r in self.conn.execute("SELECT DISTINCT code FROM justifications")}
-        missing = used - new
+        if self.late_code not in new:
+            raise ValueError(f"{self.late_code} (late signature) cannot be removed; "
+                             f"rename it with {self.late_code}>NEW if you like")
+        used = {r[0] for r in self.conn.execute(
+            "SELECT code FROM justifications UNION SELECT decision FROM reviews")}
+        missing = used - new - {"P", "F"}
         if missing:
             raise ValueError("codes in use cannot be removed: " + ", ".join(sorted(missing)))
+        if new & {"P", "V", "F"}:
+            raise ValueError("P, V and F are reserved")
         with self.conn:
             for code, desc in codes:
                 self.conn.execute(
@@ -554,8 +635,13 @@ class Database:
             self.conn.execute(f"DELETE FROM codes WHERE code NOT IN ({marks})", list(new))
 
     def rename_code(self, old: str, new: str) -> None:
+        if new in {"P", "V", "F"}:
+            raise ValueError("P, V and F are reserved")
         with self.conn:
             self.conn.execute("UPDATE codes SET code=? WHERE code=?", (new, old))
+            self.conn.execute("UPDATE reviews SET decision=? WHERE decision=?", (new, old))
+            if old == self.late_code:
+                self.conn.execute("UPDATE meta SET value=? WHERE key='late_code'", (new,))
 
     def justification(self, meeting_id: int, emp_id: int) -> sqlite3.Row | None:
         return self.conn.execute(
@@ -570,11 +656,50 @@ class Database:
                 return
             if not self.conn.execute("SELECT 1 FROM codes WHERE code=?", (code,)).fetchone():
                 raise ValueError(f"unknown justification code {code!r}")
+            if code == self.late_code:
+                raise ValueError(f"{code} is set automatically for late signatures")
             if self.conn.execute("SELECT 1 FROM attendance WHERE meeting_id=? AND employee_id=?",
                                  (meeting_id, emp_id)).fetchone():
                 raise ValueError("this person was present at the meeting")
             self.conn.execute("INSERT OR REPLACE INTO justifications VALUES (?, ?, ?, ?)",
                               (meeting_id, emp_id, code, note))
+
+    def attendance_row(self, meeting_id: int, emp_id: int) -> sqlite3.Row | None:
+        return self.conn.execute("SELECT * FROM attendance WHERE meeting_id=? AND employee_id=?",
+                                 (meeting_id, emp_id)).fetchone()
+
+    def review(self, meeting_id: int, emp_id: int) -> sqlite3.Row | None:
+        return self.conn.execute("SELECT * FROM reviews WHERE meeting_id=? AND employee_id=?",
+                                 (meeting_id, emp_id)).fetchone()
+
+    def set_review(self, meeting_id: int, emp_id: int, decision: str, note: str = "") -> None:
+        """Decide how a late signature counts.
+
+        *decision*: the late code (or empty) keeps it as a late signature,
+        'P' accepts it as presence, 'F' counts it as an absence, and any other
+        code counts it as a justified absence.
+        """
+        decision = (decision or "").upper()
+        with self.conn:
+            if decision in ("", self.late_code):
+                if note:
+                    self.conn.execute("INSERT OR REPLACE INTO reviews VALUES (?, ?, ?, ?)",
+                                      (meeting_id, emp_id, self.late_code, note))
+                else:
+                    self.conn.execute("DELETE FROM reviews WHERE meeting_id=? AND employee_id=?",
+                                      (meeting_id, emp_id))
+                return
+            if decision not in ("P", "F") and not self.conn.execute(
+                    "SELECT 1 FROM codes WHERE code=?", (decision,)).fetchone():
+                raise ValueError(f"unknown code {decision!r}")
+            self.conn.execute("INSERT OR REPLACE INTO reviews VALUES (?, ?, ?, ?)",
+                              (meeting_id, emp_id, decision, note))
+
+    def is_late(self, signed_at: str | None, meeting_date: str | None) -> bool:
+        """Signed after the meeting day plus the grace period."""
+        if not (signed_at and meeting_date):
+            return False
+        return datetime.fromisoformat(signed_at) > self.deadline(meeting_date)
 
     # --------------------------------------------------------------- reports
 
@@ -601,23 +726,38 @@ class Database:
             "SELECT * FROM attendance WHERE meeting_id=?", (meeting_id,))}
         jus = {r["employee_id"]: r for r in self.conn.execute(
             "SELECT * FROM justifications WHERE meeting_id=?", (meeting_id,))}
+        rev = {r["employee_id"]: r for r in self.conn.execute(
+            "SELECT * FROM reviews WHERE meeting_id=?", (meeting_id,))}
+        late_code = self.late_code
         rows = []
         for emp in self.conn.execute("SELECT * FROM employees ORDER BY name_norm"):
             eid = emp["id"]
             if eid in att:
                 a = att[eid]
                 st = PRESENT if a["right_kind"] == RIGHT_VOTE else PRESENT_VOICE
-                late = bool(a["signed_at"] and meeting["date"]
-                            and a["signed_at"][:10] != meeting["date"])
+                late = self.is_late(a["signed_at"], meeting["date"])
+                code = note = ""
+                review = None
+                if late:
+                    r = rev.get(eid)
+                    review = r["decision"] if r else None
+                    note = r["note"] if r else ""
+                    if review is None or review == late_code:
+                        st = code = late_code
+                    elif review == "F":
+                        st = ABSENT
+                    elif review != "P":
+                        st = code = review  # justified absence
                 rows.append(dict(employee=emp, status=st, role=a["role"],
-                                 signed_at=a["signed_at"], late=late, code="", note=""))
+                                 signed_at=a["signed_at"], late=late, review=review,
+                                 code=code, note=note))
             elif eid in jus:
                 j = jus[eid]
                 rows.append(dict(employee=emp, status=j["code"], role="", signed_at="",
-                                 late=False, code=j["code"], note=j["note"]))
+                                 late=False, review=None, code=j["code"], note=j["note"]))
             elif self._expected(emp, meeting):
                 rows.append(dict(employee=emp, status=ABSENT, role="", signed_at="",
-                                 late=False, code="", note=""))
+                                 late=False, review=None, code="", note=""))
         return rows
 
     def year_matrix(self, year: int, council: str | None = None) -> tuple[list[sqlite3.Row], list[dict]]:
@@ -638,11 +778,14 @@ class Database:
                 row["cells"][idx] = r["status"]
                 row["details"][idx] = r
         rows = sorted(by_emp.values(), key=lambda r: r["employee"]["name_norm"])
+        late = self.late_code
         for row in rows:
             cells = row["cells"]
             row["present"] = sum(c in (PRESENT, PRESENT_VOICE) for c in cells)
+            row["late"] = sum(c == late for c in cells)
             row["absent"] = sum(c == ABSENT for c in cells)
-            row["justified"] = sum(c not in (PRESENT, PRESENT_VOICE, ABSENT, NOT_EXPECTED) for c in cells)
+            row["justified"] = sum(c not in (PRESENT, PRESENT_VOICE, ABSENT, NOT_EXPECTED, late)
+                                   for c in cells)
         return meetings, rows
 
     def link_person(self, external_id: int, employee_id: int) -> None:
@@ -652,7 +795,7 @@ class Database:
         with self.conn:
             self.conn.execute("UPDATE signatures SET employee_id=? WHERE employee_id=?",
                               (employee_id, external_id))
-            for table in ("attendance", "justifications"):
+            for table in ("attendance", "justifications", "reviews"):
                 self.conn.execute(
                     f"UPDATE OR IGNORE {table} SET employee_id=? WHERE employee_id=?",
                     (employee_id, external_id))

@@ -62,6 +62,7 @@ Navigation follows vim everywhere: no command uses `h` `j` `k` `l`.
 | `i`         | Import employees PDF (staff report)                                                                                                         |
 | `a`         | Import attendance PDFs (listas de presença) — both take a file, a directory or a glob; Tab completes paths; the dialog can also auto-detect |
 | `x`         | Export (`.ods` or `.csv`, chosen by the file extension)                                                                                     |
+| `s`         | Settings in `$EDITOR` (grace period for signatures)                                                                                         |
 | `q`         | Quit · `Ctrl+P` opens the command palette                                                                                                   |
 
 | Employees     |                                                                                                        |
@@ -73,16 +74,17 @@ Navigation follows vim everywhere: no command uses `h` `j` `k` `l`.
 | `t`           | Show everyone (also inactive employees and external signers)                                           |
 | `L`           | Link an external signer to an employee (merges their records)                                          |
 
-| Attendance       |                                                                                          |
-| ---              | ---                                                                                      |
-| tree on the left | years → meetings; a year shows the attendance grid, a meeting its roster                 |
-| `c`              | Justify ("change") the absence under the cursor (opens `$EDITOR`; empty code removes it) |
-| `e`              | Edit meeting data (number, type, date, process…)                                         |
-| `D`              | Delete meeting (asks for confirmation)                                                   |
-| `f`              | Show only absences/justifications                                                        |
+| Attendance       |                                                                                                                                                                                                                  |
+| ---              | ---                                                                                                                                                                                                              |
+| tree on the left | years → meetings; a year shows the attendance grid, a meeting its roster                                                                                                                                         |
+| `c`              | On an absence: justify it ("change"; opens `$EDITOR`, empty code removes it). On a late signature (**TAR**): review it — keep `TAR`, accept as present (`P`), count as absent (`F`) or give a justification code |
+| `e`              | Edit meeting data (number, type, date, process…)                                                                                                                                                                 |
+| `D`              | Delete meeting (asks for confirmation)                                                                                                                                                                           |
+| `f`              | Show only absences/justifications                                                                                                                                                                                |
 
 Grid cells: **09:25** signed at that time (voz e voto) · **v09:25** apenas voz ·
-**13/11!** signed on another day · **F** falta (absence) · **CODE** justified ·
+**TAR** late signature, not yet reviewed · **10/12✓** late signature accepted as
+present · **F** falta (absence) · **CODE** justified ·
 **·** not expected (not a member, or not yet admitted / already gone at that
 date). The tree groups meetings by year and body (Conselho Diretor, …).
 
@@ -90,7 +92,7 @@ date). The tree groups meetings by year and body (Conselho Diretor, …).
 | ---           | ---                                                                     |
 | `e` / `Enter` | Edit the whole code list in `$EDITOR` (`OLD>NEW` renames a code in use) |
 
-Default codes: `FER` férias, `LIC` licença, `AFA` afastamento, `SER` em
+Default codes: `TAR` assinatura tardia (set automatically, see below), `FER` férias, `LIC` licença, `AFA` afastamento, `SER` em
 serviço/representação, `AUL` aula no horário, `BAN` banca/evento, `OUT` outro.
 Change them to whatever the council adopts.
 
@@ -103,6 +105,7 @@ seime export ~/frequencia.ods           # everything, one sheet per table
 seime export ~/2026.csv --what attendance --year 2026
 seime export ~/registros.csv --what records
 seime export ~/assinaturas.csv --what signatures   # every signature, date and time
+seime config grace 12h                  # grace period for late signatures (default 0)
 ```
 
 ## How the data is matched
@@ -124,10 +127,18 @@ seime export ~/assinaturas.csv --what signatures   # every signature, date and t
   apart) becomes a **separate meeting**, marked ⚠ in red with a warning — fix
   its number with `e`. The meeting date is the date written in the header, or
   else the day most signatures were made.
-* **Late signatures** — made on a day other than the meeting date — are kept
-  and shown in magenta (`13/11!` in the grid, *fora do dia* in the roster,
-  *Assinatura fora do dia* in the exports). They count as present; decide case
-  by case.
+* **Late signatures** — signed after the meeting day plus the *grace period* —
+  get the code **TAR** (*assinatura tardia*) automatically. They count in their
+  own column (*Tardias*), neither as presence nor as absence, until you review
+  them with `c`: keep `TAR`, accept as present (`P`), count as absent (`F`) or
+  give a justification code, with an optional note. Decisions are kept when a
+  PDF is imported again. `TAR` can be renamed on the codes screen (`TAR>NEW`)
+  but not removed; `P`, `V` and `F` are reserved.
+* The **grace period** is stored in the database and defaults to `0`: only
+  signatures made on the day of the meeting are on time. `12h` accepts them
+  until noon of the next day, `1d` until the end of the next day, and so on.
+  Change it with `s` in the TUI or `seime config grace 12h`; the grid is
+  recomputed at once (decisions you already made are kept).
 * Lists without a session number (e.g. *Reunião da Gestão do IME*) are imported
   as their own body in the tree, without counting absences (change it with `e`,
   *count_absences*).
