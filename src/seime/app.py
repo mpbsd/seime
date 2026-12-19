@@ -13,7 +13,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
-from textual.widgets import DataTable, Footer, Header, Input, Static, Tree
+from textual.widgets import DataTable, Footer, Input, Static, Tree
 
 from .widgets import VimDataTable, VimTree
 
@@ -45,11 +45,18 @@ def expand_paths(spec: str) -> list[Path]:
     return sorted(Path(x) for x in glob.glob(spec) if Path(x).is_file())
 
 
+class SeimeScreen(Screen):
+    """Screens follow the app's "show keys" state (toggled with ?)."""
+
+    def on_screen_resume(self) -> None:
+        self.set_class(self.app.show_keys, "-keys")  # type: ignore[attr-defined]
+
+
 # --------------------------------------------------------------------------
 # Employees
 # --------------------------------------------------------------------------
 
-class EmployeesScreen(Screen):
+class EmployeesScreen(SeimeScreen):
     BINDINGS = [
         Binding("e", "edit", "Edit"),
         Binding("o", "new", "New"),
@@ -64,14 +71,12 @@ class EmployeesScreen(Screen):
     show_all = False
 
     def compose(self) -> ComposeResult:
-        yield Header()
         yield Input(placeholder="search name, matrícula, cargo…", id="search", classes="hidden")
         yield VimDataTable(id="employees", cursor_type="row", zebra_stripes=True)
         yield Static(id="status", classes="statusline")
-        yield Footer()
+        yield Footer(compact=True)
 
     def on_mount(self) -> None:
-        self.app.sub_title = "Employees"
         table = self.query_one(DataTable)
         for label, key in (("Matrícula", "matricula"), ("Nome", "name"), ("Cargo", "cargo"),
                            ("Categoria", "categoria"), ("Admissão", "admission"),
@@ -81,7 +86,7 @@ class EmployeesScreen(Screen):
         table.focus()
 
     def on_screen_resume(self) -> None:
-        self.app.sub_title = "Employees"
+        super().on_screen_resume()
         self.refresh_table()
 
     @property
@@ -109,9 +114,9 @@ class EmployeesScreen(Screen):
                 pass
         total = len(self.db.employees(include_external=False, include_inactive=False))
         self.query_one("#status", Static).update(
-            f"{len(rows)} shown · {total} active employees · "
-            f"{'all people (externals, inactive)' if self.show_all else 'active employees only'}"
-            + (f" · filter: {search!r}" if search else ""))
+            f"[b]Employees[/b] · {len(rows)} shown of {total} active"
+            f"{' · + externals and inactive' if self.show_all else ''}"
+            + (f" · filter: {search!r}" if search else "") + " · ?: keys")
 
     def current_id(self) -> int | None:
         table = self.query_one(DataTable)
@@ -223,7 +228,7 @@ class EmployeesScreen(Screen):
 # Attendance
 # --------------------------------------------------------------------------
 
-class AttendanceScreen(Screen):
+class AttendanceScreen(SeimeScreen):
     BINDINGS = [
         Binding("c", "justify", "Justify / review"),
         Binding("e", "edit_meeting", "Edit meeting"),
@@ -237,27 +242,26 @@ class AttendanceScreen(Screen):
     only_absent = False
 
     def compose(self) -> ComposeResult:
-        yield Header()
         with Horizontal():
             yield VimTree("Meetings", id="meetings")
             with Vertical(id="detail"):
                 yield Static(id="info", classes="info")
+                yield Static(id="legend", classes="info legend")
                 yield VimDataTable(id="grid", zebra_stripes=True)
-        yield Footer()
+        yield Footer(compact=True)
 
     @property
     def db(self) -> Database:
         return self.app.db  # type: ignore[attr-defined]
 
     def on_mount(self) -> None:
-        self.app.sub_title = "Attendance"
         tree = self.query_one(Tree)
         tree.show_root = False
         self.refresh_tree()
         tree.focus()
 
     def on_screen_resume(self) -> None:
-        self.app.sub_title = "Attendance"
+        super().on_screen_resume()
         self.refresh_tree()
 
     def refresh_tree(self) -> None:
@@ -319,6 +323,16 @@ class AttendanceScreen(Screen):
         day, _, hm = signed_at.partition("T")
         return f"{iso_to_br(day)} {hm}"
 
+    def _legend(self) -> None:
+        """Symbols and rules, shown together with the keys (?)."""
+        lc = self.db.late_code
+        self.query_one("#legend", Static).update(
+            "[b green]09:25[/]=signed at  [green]v09:25[/]=apenas voz  "
+            f"[b magenta]{lc}[/]=late  [green]10/12✓[/]=late, accepted  "
+            "[b red]F[/]=falta  [b yellow]FER[/]=justificada  [dim]·[/]=não esperado\n"
+            f"grace period: {self._grace_label()} · quorum: {self.db.quorum_rule} · "
+            "h/l: tree ↔ grid · s: settings")
+
     def _below_quorum(self, meetings) -> str:
         bad = []
         for m in meetings:
@@ -326,7 +340,7 @@ class AttendanceScreen(Screen):
             if q and not q["ok"]:
                 num = "s/n" if m["number"] is None else m["number"]
                 bad.append(f"{num} ({q['signed']}/{q['required']})")
-        return f" · [b red]✗ below quorum: {', '.join(bad)}[/]" if bad else " · [green]✓ all with quorum[/]"
+        return f" · [b red]✗ no quorum: {', '.join(bad)}[/]" if bad else " · [green]✓ quorum[/]"
 
     def _grace_label(self) -> str:
         from .db import format_grace
@@ -389,14 +403,11 @@ class AttendanceScreen(Screen):
         late = sum(r["late"] for r in rows)
         lc = self.db.late_code
         self.query_one("#info", Static).update(
-            f"[b]{council or ''} — {year}[/b] · {len(meetings)} meeting(s) · {len(rows)} people"
-            f"{' (only with absences)' if self.only_absent else ''}"
-            f"{f' · [b magenta]{late} late signature(s) to review[/]' if late else ''}"
-            f" · grace period: {self._grace_label()} · quorum {self.db.quorum_rule}"
-            f"{self._below_quorum(meetings)}\n"
-            "[b green]09:25[/]=signed at  [green]v09:25[/]=apenas voz  "
-            f"[b magenta]{lc}[/]=late signature  [green]10/12✓[/]=late, accepted  "
-            "[b red]F[/]=falta  [b yellow]FER[/]=justificada  [dim]·[/]=não esperado")
+            f"[b]{exporting.short_council(council or '')} {year}[/b] · {len(meetings)} meetings"
+            f"{' · only absences' if self.only_absent else ''}"
+            f"{f' · [b magenta]{late} {lc} to review[/]' if late else ''}"
+            f"{self._below_quorum(meetings)} · ?: keys")
+        self._legend()
 
     # -- single meeting ---------------------------------------------------
 
@@ -469,9 +480,11 @@ class AttendanceScreen(Screen):
         else:
             quorum = ""
         self.query_one("#info", Static).update(
-            f"{title}\nProcesso {m['process'] or '—'} · {docs or 'no documents'}{quorum}\n"
+            f"{title}{quorum}\n"
             f"[b green]{counts['p']}[/] voz e voto · [b green]{counts['v']}[/] apenas voz"
             f"{absences}{late}{warn}")
+        self.query_one("#legend", Static).update(
+            f"Processo {m['process'] or '—'} · {docs or 'no documents'}")
 
     # -- actions -----------------------------------------------------------
 
@@ -603,15 +616,14 @@ class AttendanceScreen(Screen):
 # Justification codes
 # --------------------------------------------------------------------------
 
-class CodesScreen(Screen):
+class CodesScreen(SeimeScreen):
     BINDINGS = [Binding("e", "edit", "Edit codes")]
 
     def compose(self) -> ComposeResult:
-        yield Header()
-        yield Static("Justification codes — press [b]e[/b] to edit the whole list in your editor.",
+        yield Static("[b]Justification codes[/b] · e: edit the list in your editor · ?: keys",
                      classes="info")
         yield VimDataTable(id="codes", cursor_type="row", zebra_stripes=True)
-        yield Footer()
+        yield Footer(compact=True)
 
     @property
     def db(self) -> Database:
@@ -625,11 +637,10 @@ class CodesScreen(Screen):
         self.refresh_table()
 
     def on_screen_resume(self) -> None:
-        self.app.sub_title = "Justification codes"
+        super().on_screen_resume()
         self.refresh_table()
 
     def refresh_table(self) -> None:
-        self.app.sub_title = "Justification codes"
         table = self.query_one(DataTable)
         table.clear()
         used = dict(self.db.conn.execute(
@@ -681,7 +692,10 @@ class SeimeApp(App):
         Binding("x", "export", "Export"),
         Binding("s", "settings", "Settings"),
         Binding("q", "quit", "Quit"),
+        Binding("question_mark", "toggle_keys", "Hide keys"),
     ]
+
+    show_keys = False
 
     def __init__(self, db: Database, theme: str | None = None) -> None:
         super().__init__()
@@ -696,6 +710,10 @@ class SeimeApp(App):
                 self.notify(f"Unknown theme {self.requested_theme!r}; run 'seime --list-themes'",
                             severity="warning")
         self.switch_mode("employees")
+
+    def action_toggle_keys(self) -> None:
+        self.show_keys = not self.show_keys
+        self.screen.set_class(self.show_keys, "-keys")
 
     # -- editor ------------------------------------------------------------
 
@@ -833,4 +851,5 @@ class SeimeApp(App):
                 return
             self.notify("Exported: " + ", ".join(str(f) for f in files), timeout=10)
 
-        self.push_screen(ExportDialog(what, f"-{year}" if year else ""), done)
+        folder = str(exporting.export_dir()).replace(str(Path.home()), "~", 1)
+        self.push_screen(ExportDialog(what, f"-{year}" if year else "", folder), done)

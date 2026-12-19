@@ -19,8 +19,20 @@ async def test_navigation_and_justify(tmp_path):
 
     app.edit_text = fake_editor  # type: ignore[method-assign]
     async with app.run_test(size=(140, 40)) as pilot:
+        from textual.widgets import Footer
+
         table = app.screen.query_one(DataTable)
         assert table.row_count == 3  # active employees only
+        footer = app.screen.query_one(Footer)
+        assert footer.display is False          # minimal: keys hidden
+        await pilot.press("question_mark")
+        assert footer.display is True
+        await pilot.press("2")
+        await pilot.pause()
+        assert app.screen.query_one(Footer).display is True  # state follows the screens
+        await pilot.press("question_mark", "1")
+        await pilot.pause()
+        assert footer.display is False
         await pilot.press("t")
         assert table.row_count == 4  # + external signer
 

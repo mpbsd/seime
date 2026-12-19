@@ -1,4 +1,5 @@
 import pytest
+from pathlib import Path
 
 from seime import editing
 from seime.db import ABSENT, PRESENT, Database
@@ -340,3 +341,27 @@ def test_real_duplicate_419(attendance_pdfs, employees_pdf, tmp_path):
     st10 = {r["employee"]["id"]: r for r in db.status(m419["2026-12-10"]["id"])}
     assert st26[geane]["signed_at"] == "2026-11-26T09:25"
     assert st10[geane]["status"] == ABSENT
+
+
+def test_editor_and_export_variables(tmp_path, monkeypatch):
+    from seime.exporting import downloads_dir, export_dir, resolve_export_path
+
+    monkeypatch.setenv("SEIME_EDITOR", "nvim -u NONE")
+    monkeypatch.setenv("VISUAL", "emacs")
+    assert editing.editor_command() == ["nvim", "-u", "NONE"]
+    monkeypatch.delenv("SEIME_EDITOR")
+    assert editing.editor_command() == ["emacs"]
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.delenv("SEIME_EXPORT", raising=False)
+    assert downloads_dir() == tmp_path / "Downloads"
+    (tmp_path / "cfg").mkdir()
+    (tmp_path / "cfg" / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Transferências"\n')
+    assert export_dir() == tmp_path / "Transferências"
+    monkeypatch.setenv("SEIME_EXPORT", str(tmp_path / "out"))
+    assert resolve_export_path("a.ods") == tmp_path / "out" / "a.ods"
+    assert resolve_export_path("sub/a.ods") == Path("sub/a.ods")
+    db = make_db(tmp_path)
+    files = export(db, "e.csv", "employees")
+    assert files == [tmp_path / "out" / "e.csv"] and files[0].exists()

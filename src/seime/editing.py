@@ -1,4 +1,4 @@
-"""Editing records in $VISUAL / $EDITOR / vim.
+"""Editing records in $SEIME_EDITOR / $VISUAL / $EDITOR / vim.
 
 Records are written to a temporary file as ``key: value`` lines (``#`` starts a
 comment), the editor is run, and the file is parsed back.
@@ -21,14 +21,15 @@ class EditError(ValueError):
 
 
 def editor_command() -> list[str]:
-    for var in ("VISUAL", "EDITOR"):
+    """$SEIME_EDITOR, else $VISUAL, else $EDITOR, else vim (vi, nano)."""
+    for var in ("SEIME_EDITOR", "VISUAL", "EDITOR"):
         value = os.environ.get(var)
         if value:
             return shlex.split(value)
     for candidate in ("vim", "nvim", "vi", "nano"):
         if shutil.which(candidate):
             return [candidate]
-    raise EditError("no editor found: set $VISUAL or $EDITOR")
+    raise EditError("no editor found: set $SEIME_EDITOR, $VISUAL or $EDITOR")
 
 
 def run_editor(text: str, suffix: str = ".txt") -> str:

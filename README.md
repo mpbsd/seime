@@ -1,7 +1,7 @@
 # SEIME
 
-A terminal application (built with [Textual][]) that reads two kinds of PDF
-files and keeps their data in SQLite:
+A terminal application (built with [Textual](https://textual.textualize.io/))
+that reads two kinds of PDF and keeps their data in SQLite:
 
 1. **Employees** — the SIGRH report *Demonstrativo de Pessoal Lotado*.
 2. **Meeting attendance** — SEI *Lista de Presença* documents (both
@@ -29,14 +29,17 @@ seime --db ~/ime.db       # use another database
 
 ### Environment variables
 
-| Variable           | Default                         |                                                                                                                                                                 |
-| ---                | ---                             | ---                                                                                                                                                             |
-| `SEIME_DB`         | `~/.local/share/seime/seime.db` | database file (`--db` overrides it; without either, `$XDG_DATA_HOME/seime/seime.db` is used, which is the default path when `XDG_DATA_HOME` is unset)           |
-| `SEIME_THEME`      | `textual-dark`                  | colour scheme (`--theme` overrides it); `seime --list-themes` lists them: `nord`, `gruvbox`, `dracula`, `tokyo-night`, `solarized-light`, `catppuccin-mocha`, … |
-| `VISUAL`, `EDITOR` | `vim`                           | editor used to edit records                                                                                                                                     |
+| Variable       | Default                               |                                                                                                                                                                                   |
+| ---            | ---                                   | ---                                                                                                                                                                               |
+| `SEIME_DB`     | `~/.local/share/seime/seime.db`       | database file (`--db` overrides it; without either, `$XDG_DATA_HOME/seime/seime.db`)                                                                                              |
+| `SEIME_EDITOR` | `$VISUAL`, else `$EDITOR`, else `vim` | editor used to edit records and settings                                                                                                                                          |
+| `SEIME_EXPORT` | your Downloads folder                 | where `.ods`/`.csv` exports go when you give only a file name (the Downloads folder comes from `xdg-user-dirs`, so a localized `~/Transferências` works; otherwise `~/Downloads`) |
+| `SEIME_THEME`  | `textual-dark`                        | colour scheme (`--theme` overrides it); `seime --list-themes` lists them                                                                                                          |
 
 ```sh
 export SEIME_DB=~/ufg/ime.db
+export SEIME_EDITOR="nvim"
+export SEIME_EXPORT=~/ufg/relatorios
 export SEIME_THEME=gruvbox
 ```
 
@@ -44,6 +47,9 @@ export SEIME_THEME=gruvbox
 
 ### Keys
 
+The screen is kept minimal: press **`?`** to show or hide the key bar (and,
+on the Attendance screen, the legend of symbols and the current rules).
+Dialogs have no buttons — `Enter` confirms, `Esc` cancels, `y`/`n` answer.
 Navigation follows vim everywhere: no command uses `h` `j` `k` `l`.
 
 | Navigation                                    |                                                                                  |
@@ -61,13 +67,14 @@ Navigation follows vim everywhere: no command uses `h` `j` `k` `l`.
 | `1` `2` `3` | Employees · Attendance · Justification codes                                                                                                |
 | `i`         | Import employees PDF (staff report)                                                                                                         |
 | `a`         | Import attendance PDFs (listas de presença) — both take a file, a directory or a glob; Tab completes paths; the dialog can also auto-detect |
-| `x`         | Export (`.ods` or `.csv`, chosen by the file extension)                                                                                     |
+| `x`         | Export (`.ods` or `.csv`, chosen by the file extension; a bare file name goes to `$SEIME_EXPORT`)                                           |
 | `s`         | Settings in `$EDITOR` (grace period for signatures, quorum rule)                                                                            |
+| `?`         | Show / hide the keys                                                                                                                        |
 | `q`         | Quit · `Ctrl+P` opens the command palette                                                                                                   |
 
 | Employees     |                                                                                                        |
 | ---           | ---                                                                                                    |
-| `Enter` / `e` | Edit in `$EDITOR`                                                                                      |
+| `Enter` / `e` | Edit in your editor (`$SEIME_EDITOR`)                                                                  |
 | `o`           | New employee                                                                                           |
 | `D`           | Delete (asks for confirmation)                                                                         |
 | `m`           | Toggle *member* (whether the person is expected at meetings; temporary contracts start as non-members) |
@@ -92,22 +99,30 @@ date). The tree groups meetings by year and body (Conselho Diretor, …).
 | ---           | ---                                                                     |
 | `e` / `Enter` | Edit the whole code list in `$EDITOR` (`OLD>NEW` renames a code in use) |
 
-Default codes: `TAR` assinatura tardia (set automatically, see below), `FER`
-férias, `LIC` licença, `AFA` afastamento, `SER` em serviço/representação, `AUL`
-aula no horário, `BAN` banca/evento, `OUT` outro. Change them to whatever the
-council adopts.
+Default codes:
+
+- `TAR` assinatura tardia (set automatically, see below),
+- `FER` férias,
+- `LIC` licença,
+- `AFA` afastamento,
+- `SER` em serviço/representação,
+- `AUL` aula no horário,
+- `BAN` banca/evento,
+- `OUT` outro.
+
+Change them to whatever the council adopts.
 
 ### Command line
 
 ```sh
-seime import ~/Downloads/*.pdf          # kind detected automatically
+seime import ~/downloads/*.pdf                        # kind detected automatically
 seime import relatorio.pdf --kind employees
-seime export ~/frequencia.ods           # everything, one sheet per table
+seime export frequencia.ods                           # everything, into $SEIME_EXPORT (Downloads)
 seime export ~/2026.csv --what attendance --year 2026
 seime export ~/registros.csv --what records
-seime export ~/assinaturas.csv --what signatures   # every signature, date and time
-seime config grace 12h                  # grace period for late signatures (default 0)
-seime config quorum 2/3                 # quorum rule (default 50%+1)
+seime export ~/assinaturas.csv --what signatures      # every signature, date and time
+seime config grace 12h                                # grace period for late signatures (default 0)
+seime config quorum 2/3                               # quorum rule (default 50%+1)
 seime export ~/quorum.csv --what quorum
 ```
 
@@ -130,13 +145,13 @@ seime export ~/quorum.csv --what quorum
   apart) becomes a **separate meeting**, marked ⚠ in red with a warning — fix
   its number with `e`. The meeting date is the date written in the header, or
   else the day most signatures were made.
-* **Late signatures** — signed after the meeting day plus the *grace period* —
-  get the code **TAR** (*assinatura tardia*) automatically. They count in their
-  own column (*Tardias*), neither as presence nor as absence, until you review
-  them with `c`: keep `TAR`, accept as present (`P`), count as absent (`F`) or
-  give a justification code, with an optional note. Decisions are kept when a
-  PDF is imported again. `TAR` can be renamed on the codes screen (`TAR>NEW`)
-  but not removed; `P`, `V` and `F` are reserved.
+* **Late signatures** — signed after the meeting day plus the *grace period*
+  — get the code **TAR** (*assinatura tardia*) automatically. They count in
+  their own column (*Tardias*), neither as presence nor as absence, until you
+  review them with `c`: keep `TAR`, accept as present (`P`), count as absent
+  (`F`) or give a justification code, with an optional note. Decisions are kept
+  when a PDF is imported again. `TAR` can be renamed on the codes screen
+  (`TAR>NEW`) but not removed; `P`, `V` and `F` are reserved.
 * The **grace period** is stored in the database and defaults to `0`: only
   signatures made on the day of the meeting are on time. `12h` accepts them
   until noon of the next day, `1d` until the end of the next day, and so on.
@@ -197,5 +212,3 @@ Real PDFs contain personal data: keep them out of the repository
 ## License
 
 MIT
-
-[Textual]: https://textual.textualize.io/

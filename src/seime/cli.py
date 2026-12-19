@@ -33,7 +33,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="do not mark employees absent from the report as inactive")
 
     exp = sub.add_parser("export", help="export to .csv or .ods")
-    exp.add_argument("path", help="output file (.csv or .ods)")
+    exp.add_argument("path", help="output file (.csv or .ods); a bare name goes to $SEIME_EXPORT "
+                     "(default: the Downloads folder)")
     exp.add_argument("--what", default="all",
                      choices=["all", "employees", "attendance", "records", "signatures", "quorum", "codes"])
     exp.add_argument("--year", type=int, default=None)

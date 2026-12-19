@@ -3,11 +3,40 @@
 from __future__ import annotations
 
 import csv
+import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from .db import ABSENT, PRESENT, PRESENT_VOICE, Database
 from .textutil import iso_to_br, normalize_name
+
+
+def downloads_dir() -> Path:
+    """The user's Downloads folder (XDG user-dirs aware, e.g. ~/Transferências)."""
+    home = Path.home()
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "user-dirs.dirs"
+    try:
+        m = re.search(r'^XDG_DOWNLOAD_DIR="?([^"\n]+)"?', config.read_text(), re.M)
+        if m:
+            return Path(m.group(1).replace("$HOME", str(home))).expanduser()
+    except OSError:
+        pass
+    return home / "Downloads"
+
+
+def export_dir() -> Path:
+    """Where exports go: $SEIME_EXPORT, else the Downloads folder."""
+    env = os.environ.get("SEIME_EXPORT")
+    return Path(env).expanduser() if env else downloads_dir()
+
+
+def resolve_export_path(path: str | Path) -> Path:
+    """A bare file name goes to the export folder; paths with a folder are kept."""
+    p = Path(path).expanduser()
+    if p.is_absolute() or p.parent != Path("."):
+        return p
+    return export_dir() / p
 
 
 @dataclass
@@ -222,7 +251,7 @@ def export(db: Database, path: str | Path, what: str = "all", year: int | None =
     ``attendance`` without a year) with a .csv path writes one file per table
     next to *path*, suffixed with the table name.
     """
-    path = Path(path).expanduser()
+    path = resolve_export_path(path)
     fmt = path.suffix.lower()
     if fmt not in {".csv", ".ods"}:
         raise ValueError("export path must end in .csv or .ods")

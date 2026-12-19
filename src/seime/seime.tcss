@@ -4,6 +4,22 @@
     display: none;
 }
 
+/* Minimal by default: "?" adds the class -keys to the screen, which shows
+   the key bar and the legends. */
+Footer,
+.legend {
+    display: none;
+}
+
+Screen.-keys Footer,
+Screen.-keys .legend {
+    display: block;
+}
+
+.legend {
+    color: $text-muted;
+}
+
 #search {
     dock: top;
     margin: 0 1;
@@ -45,8 +61,8 @@ ModalScreen {
     width: 80;
     max-width: 95%;
     height: auto;
-    padding: 1 2;
-    border: thick $primary;
+    padding: 0 1;
+    border: round $primary;
     background: $surface;
 }
 
@@ -58,14 +74,10 @@ ModalScreen {
 
 .dialog Input,
 .dialog Select {
-    margin-bottom: 1;
+    margin: 0 0 1 0;
 }
 
-.dialog .buttons {
-    height: auto;
-    align-horizontal: right;
-}
-
-.dialog Button {
-    margin-left: 2;
+.dialog .hint {
+    width: 100%;
+    color: $text-muted;
 }

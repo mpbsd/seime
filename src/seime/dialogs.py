@@ -7,10 +7,10 @@ import os
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.suggester import Suggester
-from textual.widgets import Button, Input, Label, Select
+from textual.widgets import Input, Label, Select
 
 
 class PathSuggester(Suggester):
@@ -47,35 +47,25 @@ class ImportDialog(ModalScreen[tuple[str, str] | None]):
         self.kind = kind
 
     def compose(self) -> ComposeResult:
+        title = {"employees": "Import staff report", "attendance": "Import attendance lists"}
         with Vertical(classes="dialog"):
-            yield Label("Import PDF — a file, a directory or a glob (Tab completes)", classes="title")
-            yield Input(placeholder="~/Downloads/Lista_de_Presenca*.pdf", id="path",
+            yield Label(title.get(self.kind, "Import PDF"), classes="title")
+            yield Input(placeholder="file, folder or glob — Tab completes", id="path", compact=True,
                         suggester=PathSuggester(pdf_only=True))
             yield Select([("Detect automatically", "auto"), ("Employees (staff report)", "employees"),
                           ("Attendance (lista de presença)", "attendance")],
-                         value=self.kind, allow_blank=False, id="kind")
-            with Horizontal(classes="buttons"):
-                yield Button("Import", variant="primary", id="ok")
-                yield Button("Cancel", id="cancel")
+                         value=self.kind, allow_blank=False, id="kind", compact=True)
+            yield Label("Enter: import · Esc: cancel", classes="hint")
 
     def on_mount(self) -> None:
         self.query_one("#path", Input).focus()
 
-    def _submit(self) -> None:
+    def on_input_submitted(self, _: Input.Submitted) -> None:
         path = self.query_one("#path", Input).value.strip()
         if not path:
             self.app.bell()
             return
         self.dismiss((path, str(self.query_one("#kind", Select).value)))
-
-    def on_input_submitted(self, _: Input.Submitted) -> None:
-        self._submit()
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "ok":
-            self._submit()
-        else:
-            self.dismiss(None)
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -94,25 +84,27 @@ EXPORT_CHOICES = [
 
 
 class ExportDialog(ModalScreen[tuple[str, str] | None]):
+    """What to export and the file name; a bare name goes to the export folder."""
+
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
-    def __init__(self, what: str = "all", suffix: str = "") -> None:
+    def __init__(self, what: str = "all", suffix: str = "", folder: str = "") -> None:
         super().__init__()
         self.what = what
         self.suffix = suffix
+        self.folder = folder
 
-    def _default_path(self, what: str, ext: str = ".ods") -> str:
-        name = what.replace("attendance-year", f"attendance{self.suffix}")
-        return f"~/seime-{name}{ext}"
+    def _default_name(self, what: str, ext: str = ".ods") -> str:
+        return "seime-" + what.replace("attendance-year", f"attendance{self.suffix}") + ext
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
-            yield Label("Export — the extension chooses the format (.ods or .csv)", classes="title")
-            yield Select(EXPORT_CHOICES, value=self.what, allow_blank=False, id="what")
-            yield Input(value=self._default_path(self.what), id="path", suggester=PathSuggester())
-            with Horizontal(classes="buttons"):
-                yield Button("Export", variant="primary", id="ok")
-                yield Button("Cancel", id="cancel")
+            yield Label("Export", classes="title")
+            yield Select(EXPORT_CHOICES, value=self.what, allow_blank=False, id="what", compact=True)
+            yield Input(value=self._default_name(self.what), id="path", compact=True,
+                        suggester=PathSuggester())
+            yield Label(f"Saved in {self.folder} unless you type a folder · .ods or .csv · "
+                        "Enter: export · Esc: cancel", classes="hint")
 
     def on_mount(self) -> None:
         self.query_one("#path", Input).focus()
@@ -120,24 +112,15 @@ class ExportDialog(ModalScreen[tuple[str, str] | None]):
     def on_select_changed(self, event: Select.Changed) -> None:
         inp = self.query_one("#path", Input)
         ext = ".csv" if inp.value.lower().endswith(".csv") else ".ods"
-        if inp.value.startswith("~/seime-"):
-            inp.value = self._default_path(str(event.value), ext)
+        if inp.value.startswith("seime-"):
+            inp.value = self._default_name(str(event.value), ext)
 
-    def _submit(self) -> None:
+    def on_input_submitted(self, _: Input.Submitted) -> None:
         path = self.query_one("#path", Input).value.strip()
         if not path.lower().endswith((".ods", ".csv")):
             self.notify("The file name must end in .ods or .csv", severity="error")
             return
         self.dismiss((str(self.query_one("#what", Select).value), path))
-
-    def on_input_submitted(self, _: Input.Submitted) -> None:
-        self._submit()
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "ok":
-            self._submit()
-        else:
-            self.dismiss(None)
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -153,12 +136,7 @@ class ConfirmDialog(ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Label(self.question, classes="title")
-            with Horizontal(classes="buttons"):
-                yield Button("Yes (y)", variant="error", id="yes")
-                yield Button("No (n)", id="no")
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        self.dismiss(event.button.id == "yes")
+            yield Label("y: yes · n/Esc: no", classes="hint")
 
     def action_yes(self) -> None:
         self.dismiss(True)
@@ -182,16 +160,14 @@ class ChoiceDialog(ModalScreen[int | None]):
             yield Label(self.title_text, classes="title")
             yield Select(self.options, id="choice", type_to_search=True,
                          prompt="Choose (type to search)")
-            with Horizontal(classes="buttons"):
-                yield Button("OK", variant="primary", id="ok")
-                yield Button("Cancel", id="cancel")
+            yield Label("Enter: choose · Esc: cancel", classes="hint")
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        value = self.query_one("#choice", Select).value
-        if event.button.id == "ok" and isinstance(value, int):
-            self.dismiss(int(value))
-        else:
-            self.dismiss(None)
+    def on_mount(self) -> None:
+        self.query_one("#choice", Select).focus()
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if isinstance(event.value, int):
+            self.dismiss(int(event.value))
 
     def action_cancel(self) -> None:
         self.dismiss(None)
