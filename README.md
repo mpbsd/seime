@@ -1,7 +1,7 @@
 # SEIME
 
-A terminal application (built with [Textual](https://textual.textualize.io/))
-that reads two kinds of PDF and keeps their data in SQLite:
+A terminal application (built with [Textual][]) that reads two kinds of PDF and
+keeps their data in SQLite:
 
 1. **Employees** — the SIGRH report *Demonstrativo de Pessoal Lotado*.
 2. **Meeting attendance** — SEI *Lista de Presença* documents (both
@@ -47,20 +47,30 @@ export SEIME_THEME=gruvbox
 
 ### Keys
 
-The screen is kept minimal: press **`?`** to show or hide the key bar (and,
-on the Attendance screen, the legend of symbols and the current rules).
+The screen is kept minimal, the bottom bar shows only:
+
+* `1` Employees,
+* `2` Attendance,
+* `3` Codes,
+* `?` Keys, and
+* `q` Quit.
+
+**`?`** opens (and closes) the panel with every key available where you are and,
+on the Attendance screen, the legend of symbols and the current rules.
+
 Dialogs have no buttons — `Enter` confirms, `Esc` cancels, `y`/`n` answer.
 Navigation follows vim everywhere: no command uses `h` `j` `k` `l`.
 
-| Navigation                                    |                                                                                  |
-| ---                                           | ---                                                                              |
-| `j` `k`                                       | down / up (tables and the meeting tree)                                          |
-| `h` `l`                                       | left / right in the attendance grid; in the tree `h` closes a year, `l` opens it |
-| `l` in the tree, `h` on the first grid column | move between the tree and the grid (like `Ctrl+W h/l`)                           |
-| `g` `G`                                       | first / last row                                                                 |
-| `Ctrl+D` `Ctrl+U` · `Ctrl+F` `Ctrl+B`         | half page / page down and up                                                     |
-| `0` `$`                                       | first / last column                                                              |
-| `/` · `Esc`                                   | search · clear the search and go back to the table                               |
+| Navigation                                    |                                                                                                                                                     |
+| ---                                           | ---                                                                                                                                                 |
+| `j` `k`                                       | down / up (tables and the meeting tree)                                                                                                             |
+| `h` `l`                                       | left / right in the attendance grid; in the tree `h` closes a year, `l` opens it                                                                    |
+| `l` in the tree, `h` on the first grid column | move between the tree and the grid (like `Ctrl+W h/l`)                                                                                              |
+| `g` `G`                                       | first / last row                                                                                                                                    |
+| `Ctrl+D` `Ctrl+U` · `Ctrl+F` `Ctrl+B`         | half page / page down and up                                                                                                                        |
+| `0` `$`                                       | first / last column                                                                                                                                 |
+| `/` · `Esc`                                   | search · clear the search and go back to the table                                                                                                  |
+| `z` · `Esc`                                   | maximize the focused pane (table, grid or tree) · restore it; with the attendance grid maximized, `h`/`l` hand the full screen to the tree and back |
 
 | Everywhere  |                                                                                                                                             |
 | ---         | ---                                                                                                                                         |
@@ -69,7 +79,7 @@ Navigation follows vim everywhere: no command uses `h` `j` `k` `l`.
 | `a`         | Import attendance PDFs (listas de presença) — both take a file, a directory or a glob; Tab completes paths; the dialog can also auto-detect |
 | `x`         | Export (`.ods` or `.csv`, chosen by the file extension; a bare file name goes to `$SEIME_EXPORT`)                                           |
 | `s`         | Settings in `$EDITOR` (grace period for signatures, quorum rule)                                                                            |
-| `?`         | Show / hide the keys                                                                                                                        |
+| `?`         | Show / hide the key panel (same as `Ctrl+P` → *Keys*)                                                                                       |
 | `q`         | Quit · `Ctrl+P` opens the command palette                                                                                                   |
 
 | Employees     |                                                                                                        |
@@ -101,28 +111,28 @@ date). The tree groups meetings by year and body (Conselho Diretor, …).
 
 Default codes:
 
-- `TAR` assinatura tardia (set automatically, see below),
-- `FER` férias,
-- `LIC` licença,
-- `AFA` afastamento,
-- `SER` em serviço/representação,
-- `AUL` aula no horário,
-- `BAN` banca/evento,
-- `OUT` outro.
+* `TAR` assinatura tardia (set automatically, see below),
+* `FER` férias,
+* `LIC` licença,
+* `AFA` afastamento,
+* `SER` em serviço/representação,
+* `AUL` aula no horário,
+* `BAN` banca/evento,
+* `OUT` outro.
 
 Change them to whatever the council adopts.
 
 ### Command line
 
 ```sh
-seime import ~/downloads/*.pdf                        # kind detected automatically
+seime import ~/Downloads/*.pdf                         # kind detected automatically
 seime import relatorio.pdf --kind employees
-seime export frequencia.ods                           # everything, into $SEIME_EXPORT (Downloads)
+seime export frequencia.ods                            # everything, into $SEIME_EXPORT (Downloads)
 seime export ~/2026.csv --what attendance --year 2026
 seime export ~/registros.csv --what records
-seime export ~/assinaturas.csv --what signatures      # every signature, date and time
-seime config grace 12h                                # grace period for late signatures (default 0)
-seime config quorum 2/3                               # quorum rule (default 50%+1)
+seime export ~/assinaturas.csv --what signatures       # every signature, date and time
+seime config grace 12h                                 # grace period for late signatures (default 0)
+seime config quorum 2/3                                # quorum rule (default 50%+1)
 seime export ~/quorum.csv --what quorum
 ```
 
@@ -145,13 +155,13 @@ seime export ~/quorum.csv --what quorum
   apart) becomes a **separate meeting**, marked ⚠ in red with a warning — fix
   its number with `e`. The meeting date is the date written in the header, or
   else the day most signatures were made.
-* **Late signatures** — signed after the meeting day plus the *grace period*
-  — get the code **TAR** (*assinatura tardia*) automatically. They count in
-  their own column (*Tardias*), neither as presence nor as absence, until you
-  review them with `c`: keep `TAR`, accept as present (`P`), count as absent
-  (`F`) or give a justification code, with an optional note. Decisions are kept
-  when a PDF is imported again. `TAR` can be renamed on the codes screen
-  (`TAR>NEW`) but not removed; `P`, `V` and `F` are reserved.
+* **Late signatures** — signed after the meeting day plus the *grace period* —
+  get the code **TAR** (*assinatura tardia*) automatically. They count in their
+  own column (*Tardias*), neither as presence nor as absence, until you review
+  them with `c`: keep `TAR`, accept as present (`P`), count as absent (`F`) or
+  give a justification code, with an optional note. Decisions are kept when a
+  PDF is imported again. `TAR` can be renamed on the codes screen (`TAR>NEW`)
+  but not removed; `P`, `V` and `F` are reserved.
 * The **grace period** is stored in the database and defaults to `0`: only
   signatures made on the day of the meeting are on time. `12h` accepts them
   until noon of the next day, `1d` until the end of the next day, and so on.
@@ -212,3 +222,5 @@ Real PDFs contain personal data: keep them out of the repository
 ## License
 
 MIT
+
+[Textual]: https://textual.textualize.io/

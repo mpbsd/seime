@@ -141,6 +141,8 @@ class EmployeesScreen(SeimeScreen):
         self.action_edit()
 
     def action_search(self) -> None:
+        if self.maximized is not None:
+            self.minimize()  # the search box must be visible
         inp = self.query_one("#search", Input)
         inp.remove_class("hidden")
         inp.focus()
@@ -362,11 +364,17 @@ class AttendanceScreen(SeimeScreen):
 
     @on(VimTree.RightEdge)
     def _to_grid(self) -> None:
-        self.query_one("#grid", DataTable).focus()
+        self._switch_pane(self.query_one("#grid", DataTable))
 
     @on(VimDataTable.LeftEdge)
     def _to_tree(self) -> None:
-        self.query_one(Tree).focus()
+        self._switch_pane(self.query_one(Tree))
+
+    def _switch_pane(self, target) -> None:
+        """h/l between tree and grid; a maximized pane hands over to the other."""
+        if self.maximized is not None:
+            self.maximize(target, container=False)
+        target.focus()
 
     # -- year grid ---------------------------------------------------------
 
@@ -702,6 +710,7 @@ class SeimeApp(App):
         Binding("a", "import('attendance')", "Import attendance", show=False),
         Binding("x", "export", "Export", show=False),
         Binding("s", "settings", "Settings", show=False),
+        Binding("z", "toggle_maximize", "Maximize / restore", show=False),
     ]
 
     show_keys = False
@@ -719,6 +728,14 @@ class SeimeApp(App):
                 self.notify(f"Unknown theme {self.requested_theme!r}; run 'seime --list-themes'",
                             severity="warning")
         self.switch_mode("employees")
+
+    def action_toggle_maximize(self) -> None:
+        """z: the focused pane fills the screen (z or Esc restores it)."""
+        screen = self.screen
+        if screen.maximized is not None:
+            screen.minimize()
+        else:
+            screen.action_maximize()
 
     # "?" is the same as Ctrl+P → Keys: Textual's key panel. Showing it also
     # shows the legends (class -keys), whichever way it was opened.

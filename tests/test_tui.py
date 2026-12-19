@@ -109,6 +109,19 @@ async def test_navigation_and_justify(tmp_path):
         await pilot.pause()
         assert edits and "Justification for JOÃO PEREIRA" in edits[-1]
         assert db.justification(m["id"], joao["id"])["code"] == "FER"
+        # z maximizes the grid; l/h hands the full screen to the other pane;
+        # z (or Esc) restores
+        await pilot.press("z")
+        assert screen.maximized is grid
+        await pilot.press("0", "h")
+        assert screen.maximized is tree and tree.has_focus
+        await pilot.press("l")
+        assert screen.maximized is grid and grid.has_focus
+        await pilot.press("z")
+        assert screen.maximized is None
+        await pilot.press("z", "escape")
+        assert screen.maximized is None
+        grid.move_cursor(column=2)
         # h walks left, then past the first column back into the tree
         await pilot.press("h", "h", "h")
         assert tree.has_focus
