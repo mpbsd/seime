@@ -4,14 +4,12 @@
     display: none;
 }
 
-/* Minimal by default: "?" adds the class -keys to the screen, which shows
-   the key bar and the legends. */
-Footer,
+/* Minimal by default: the legends appear only while the key panel is open
+   ("?" or Ctrl+P → Keys add the class -keys to the screen). */
 .legend {
     display: none;
 }
 
-Screen.-keys Footer,
 Screen.-keys .legend {
     display: block;
 }

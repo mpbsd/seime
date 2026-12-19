@@ -19,20 +19,35 @@ async def test_navigation_and_justify(tmp_path):
 
     app.edit_text = fake_editor  # type: ignore[method-assign]
     async with app.run_test(size=(140, 40)) as pilot:
-        from textual.widgets import Footer
+        from textual.widgets import Footer, HelpPanel
 
         table = app.screen.query_one(DataTable)
         assert table.row_count == 3  # active employees only
-        footer = app.screen.query_one(Footer)
-        assert footer.display is False          # minimal: keys hidden
+        # the bottom bar shows exactly five keys
+        shown = [b.binding.key for b in app.screen.active_bindings.values() if b.binding.show]
+        assert sorted(shown) == ["1", "2", "3", "q", "question_mark"]
+        assert app.screen.query_one(Footer).display
+        # ? opens Textual's key panel (the same as Ctrl+P → Keys) and closes it
+        assert not app.screen.query(HelpPanel)
         await pilot.press("question_mark")
-        assert footer.display is True
+        await pilot.pause()
+        assert app.screen.query(HelpPanel)
         await pilot.press("2")
         await pilot.pause()
-        assert app.screen.query_one(Footer).display is True  # state follows the screens
+        assert app.screen.query(HelpPanel)  # stays open across screens
+        assert app.screen.has_class("-keys")  # legend visible
+        await pilot.press("question_mark")
+        await pilot.pause()
+        assert not app.screen.query(HelpPanel) and not app.screen.has_class("-keys")
+        # Ctrl+P → Keys runs the same action
+        keys_cmd = next(c for c in app.get_system_commands(app.screen) if c.title == "Keys")
+        keys_cmd.callback()
+        await pilot.pause()
+        assert app.screen.query(HelpPanel) and app.screen.has_class("-keys")
         await pilot.press("question_mark", "1")
         await pilot.pause()
-        assert footer.display is False
+        assert not app.screen.query(HelpPanel)
+        table.focus()
         await pilot.press("t")
         assert table.row_count == 4  # + external signer
 

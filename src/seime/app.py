@@ -49,7 +49,15 @@ class SeimeScreen(Screen):
     """Screens follow the app's "show keys" state (toggled with ?)."""
 
     def on_screen_resume(self) -> None:
-        self.set_class(self.app.show_keys, "-keys")  # type: ignore[attr-defined]
+        """Keep the key panel open (or closed) when switching screens."""
+        from textual.widgets import HelpPanel
+
+        show = self.app.show_keys  # type: ignore[attr-defined]
+        self.set_class(show, "-keys")
+        if show and not self.query(HelpPanel):
+            self.mount(HelpPanel())
+        elif not show:
+            self.query(HelpPanel).remove()
 
 
 # --------------------------------------------------------------------------
@@ -58,13 +66,13 @@ class SeimeScreen(Screen):
 
 class EmployeesScreen(SeimeScreen):
     BINDINGS = [
-        Binding("e", "edit", "Edit"),
-        Binding("o", "new", "New"),
-        Binding("D", "delete", "Delete"),
-        Binding("m", "toggle_member", "Member ±"),
-        Binding("L", "link", "Link external"),
-        Binding("t", "toggle_all", "Show all"),
-        Binding("slash", "search", "Search"),
+        Binding("e", "edit", "Edit", show=False),
+        Binding("o", "new", "New", show=False),
+        Binding("D", "delete", "Delete", show=False),
+        Binding("m", "toggle_member", "Member ±", show=False),
+        Binding("L", "link", "Link external", show=False),
+        Binding("t", "toggle_all", "Show all", show=False),
+        Binding("slash", "search", "Search", show=False),
         Binding("escape", "leave_search", show=False),
     ]
 
@@ -74,7 +82,7 @@ class EmployeesScreen(SeimeScreen):
         yield Input(placeholder="search name, matrícula, cargo…", id="search", classes="hidden")
         yield VimDataTable(id="employees", cursor_type="row", zebra_stripes=True)
         yield Static(id="status", classes="statusline")
-        yield Footer(compact=True)
+        yield Footer(compact=True, show_command_palette=False)
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
@@ -116,7 +124,7 @@ class EmployeesScreen(SeimeScreen):
         self.query_one("#status", Static).update(
             f"[b]Employees[/b] · {len(rows)} shown of {total} active"
             f"{' · + externals and inactive' if self.show_all else ''}"
-            + (f" · filter: {search!r}" if search else "") + " · ?: keys")
+            + (f" · filter: {search!r}" if search else "") + " ")
 
     def current_id(self) -> int | None:
         table = self.query_one(DataTable)
@@ -230,10 +238,10 @@ class EmployeesScreen(SeimeScreen):
 
 class AttendanceScreen(SeimeScreen):
     BINDINGS = [
-        Binding("c", "justify", "Justify / review"),
-        Binding("e", "edit_meeting", "Edit meeting"),
-        Binding("D", "delete_meeting", "Delete meeting"),
-        Binding("f", "filter_absent", "Only absences"),
+        Binding("c", "justify", "Justify / review", show=False),
+        Binding("e", "edit_meeting", "Edit meeting", show=False),
+        Binding("D", "delete_meeting", "Delete meeting", show=False),
+        Binding("f", "filter_absent", "Only absences", show=False),
     ]
 
     year: int | None = None
@@ -248,7 +256,7 @@ class AttendanceScreen(SeimeScreen):
                 yield Static(id="info", classes="info")
                 yield Static(id="legend", classes="info legend")
                 yield VimDataTable(id="grid", zebra_stripes=True)
-        yield Footer(compact=True)
+        yield Footer(compact=True, show_command_palette=False)
 
     @property
     def db(self) -> Database:
@@ -406,7 +414,7 @@ class AttendanceScreen(SeimeScreen):
             f"[b]{exporting.short_council(council or '')} {year}[/b] · {len(meetings)} meetings"
             f"{' · only absences' if self.only_absent else ''}"
             f"{f' · [b magenta]{late} {lc} to review[/]' if late else ''}"
-            f"{self._below_quorum(meetings)} · ?: keys")
+            f"{self._below_quorum(meetings)} ")
         self._legend()
 
     # -- single meeting ---------------------------------------------------
@@ -617,13 +625,13 @@ class AttendanceScreen(SeimeScreen):
 # --------------------------------------------------------------------------
 
 class CodesScreen(SeimeScreen):
-    BINDINGS = [Binding("e", "edit", "Edit codes")]
+    BINDINGS = [Binding("e", "edit", "Edit codes", show=False)]
 
     def compose(self) -> ComposeResult:
-        yield Static("[b]Justification codes[/b] · e: edit the list in your editor · ?: keys",
+        yield Static("[b]Justification codes[/b] · e: edit the list in your editor ",
                      classes="info")
         yield VimDataTable(id="codes", cursor_type="row", zebra_stripes=True)
-        yield Footer(compact=True)
+        yield Footer(compact=True, show_command_palette=False)
 
     @property
     def db(self) -> Database:
@@ -684,15 +692,16 @@ class SeimeApp(App):
     CSS_PATH = "seime.tcss"
     MODES = {"employees": EmployeesScreen, "attendance": AttendanceScreen, "codes": CodesScreen}
     BINDINGS = [
+        # The bottom bar shows only these five; "?" lists all the others.
         Binding("1", "switch_mode('employees')", "Employees"),
         Binding("2", "switch_mode('attendance')", "Attendance"),
         Binding("3", "switch_mode('codes')", "Codes"),
-        Binding("i", "import('employees')", "Import employees"),
-        Binding("a", "import('attendance')", "Import attendance"),
-        Binding("x", "export", "Export"),
-        Binding("s", "settings", "Settings"),
+        Binding("question_mark", "toggle_keys", "Keys"),
         Binding("q", "quit", "Quit"),
-        Binding("question_mark", "toggle_keys", "Hide keys"),
+        Binding("i", "import('employees')", "Import employees", show=False),
+        Binding("a", "import('attendance')", "Import attendance", show=False),
+        Binding("x", "export", "Export", show=False),
+        Binding("s", "settings", "Settings", show=False),
     ]
 
     show_keys = False
@@ -711,9 +720,24 @@ class SeimeApp(App):
                             severity="warning")
         self.switch_mode("employees")
 
+    # "?" is the same as Ctrl+P → Keys: Textual's key panel. Showing it also
+    # shows the legends (class -keys), whichever way it was opened.
+
     def action_toggle_keys(self) -> None:
-        self.show_keys = not self.show_keys
-        self.screen.set_class(self.show_keys, "-keys")
+        if self.screen.query("HelpPanel"):
+            self.action_hide_help_panel()
+        else:
+            self.action_show_help_panel()
+
+    def action_show_help_panel(self) -> None:
+        super().action_show_help_panel()
+        self.show_keys = True
+        self.screen.set_class(True, "-keys")
+
+    def action_hide_help_panel(self) -> None:
+        super().action_hide_help_panel()
+        self.show_keys = False
+        self.screen.set_class(False, "-keys")
 
     # -- editor ------------------------------------------------------------
 

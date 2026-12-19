@@ -13,10 +13,10 @@ _MOTIONS = [
     Binding("k", "cursor_up", "Up", show=False),
     Binding("g", "first", "Top", show=False),
     Binding("G", "last", "Bottom", show=False),
-    Binding("ctrl+d", "half_page_down", show=False),
-    Binding("ctrl+u", "half_page_up", show=False),
-    Binding("ctrl+f", "page_down", show=False),
-    Binding("ctrl+b", "page_up", show=False),
+    Binding("ctrl+d", "half_page_down", "Half page down", show=False),
+    Binding("ctrl+u", "half_page_up", "Half page up", show=False),
+    Binding("ctrl+f", "page_down", "Page down", show=False),
+    Binding("ctrl+b", "page_up", "Page up", show=False),
 ]
 
 
@@ -30,8 +30,8 @@ class VimDataTable(DataTable):
     BINDINGS = _MOTIONS + [
         Binding("h", "vim_left", "Left", show=False),
         Binding("l", "cursor_right", "Right", show=False),
-        Binding("0", "line_start", show=False),
-        Binding("dollar_sign", "line_end", show=False),
+        Binding("0", "line_start", "First column", show=False),
+        Binding("dollar_sign", "line_end", "Last column", show=False),
     ]
 
     class LeftEdge(Message):
