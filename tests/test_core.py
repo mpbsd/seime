@@ -365,3 +365,24 @@ def test_editor_and_export_variables(tmp_path, monkeypatch):
     db = make_db(tmp_path)
     files = export(db, "e.csv", "employees")
     assert files == [tmp_path / "out" / "e.csv"] and files[0].exists()
+
+
+def test_count_filter_parsing():
+    from seime import filters
+
+    conds, words = filters.parse("faltas=0")
+    assert [str(c) for c in conds] == ["faltas = 0"] and words == []
+    conds, words = filters.parse("Presenças >= 2  professor faltas<9")
+    assert {(c.field, c.op, c.value) for c in conds} == {("present", ">=", 2), ("absent", "<", 9)}
+    assert words == ["PROFESSOR"]
+    tot = {"absent": 3, "present": 8, "justified": 1, "late": 0}
+    assert all(c.holds(tot) for c in conds)
+    for text, ok in [("faltas <= 3", True), ("faltas > 3", False), ("faltas == 3", True),
+                     ("faltas != 3", False), ("justificadas = 1", True), ("tardias > 0", False),
+                     ("absent >= 3", True)]:
+        assert all(c.holds(tot) for c in filters.parse(text)[0]) is ok, text
+    # a condition being typed is ignored instead of emptying the grid
+    assert filters.parse("faltas >") == ([], [])
+    assert filters.parse("ana faltas>=") == ([], ["ANA"])
+    # "falta" alone is still a status word
+    assert filters.parse("falta") == ([], ["FALTA"])

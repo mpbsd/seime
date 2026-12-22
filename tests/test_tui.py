@@ -144,6 +144,17 @@ async def test_navigation_and_justify(tmp_path):
         await pilot.pause()
         assert grid.row_count == 0
         await pilot.press("escape")
+        await pilot.pause()
+        # count conditions on the year totals: João has a justification, Ana none
+        await pilot.press("slash", *"justificadas >= 1")
+        await pilot.pause()
+        assert grid.row_count == 1
+        await pilot.press("escape")
+        await pilot.pause()
+        await pilot.press("slash", *"faltas = 0 presencas > 0")
+        await pilot.pause()
+        assert grid.row_count == 2  # Ana and the external student
+        await pilot.press("escape")
 
         await pilot.press("3")
         await pilot.pause()

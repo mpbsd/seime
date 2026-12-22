@@ -136,6 +136,20 @@ Matching ignores accents and case, and every word must match: `ana falta`
 shows only Ana's absences. `Enter` keeps the filter and returns to the table;
 `Esc` clears it.
 
+In the **year grid** the filter also takes conditions on each person's totals
+for that year — `faltas`, `presenças`, `justificadas`, `tardias`, compared with
+`=`, `!=`, `<`, `<=`, `>` or `>=`:
+
+* `faltas = 0` — never absent;
+* `faltas >= 9` — absent nine times or more;
+* `presenças <= 3`, `justificadas > 0`, `tardias > 0`;
+* `faltas < 9 tardias > 0` — conditions combine (all must hold), also with
+  words: `professor faltas >= 3`.
+
+Spaces are optional (`faltas>=3`) and accents do not matter (`presencas`). The
+header shows the active conditions and how many people match. In a meeting's
+roster only the words apply.
+
 ### Command line
 
 ```sh

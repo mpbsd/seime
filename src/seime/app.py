@@ -13,15 +13,15 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
-from textual.widgets import DataTable, Footer, Input, Static, Tree
+from textual.widgets import DataTable, Input, Static, Tree
 
 from .widgets import SeimeFooter, VimDataTable, VimTree
 
-from . import __version__, editing, exporting
+from . import __version__, editing, exporting, filters
 from .db import ABSENT, NOT_EXPECTED, PRESENT, PRESENT_VOICE, Database
 from .dialogs import ChoiceDialog, ConfirmDialog, ExportDialog, ImportDialog
 from .parsers import DocKind, ParseError, detect_kind, parse_attendance, parse_employees
-from .textutil import iso_to_br, normalize_name
+from .textutil import iso_to_br
 
 T = TypeVar("T")
 
@@ -81,11 +81,10 @@ class SeimeScreen(Screen):
         return bars.first().value if bars else ""
 
     def matches(self, *fields) -> bool:
-        words = normalize_name(self.filter_text).split()
-        if not words:
-            return True
-        hay = " ".join(normalize_name(str(f)) for f in fields if f)
-        return all(w in hay for w in words)
+        """Plain-word match. Count conditions ("faltas >= 3") are left out here;
+        the attendance year grid applies them to its totals."""
+        _, words = filters.parse(self.filter_text)
+        return filters.words_match(words, *fields)
 
     def apply_filter(self) -> None:  # overridden by each screen
         pass
@@ -309,8 +308,9 @@ class AttendanceScreen(SeimeScreen):
             with Vertical(id="detail"):
                 yield Static(id="info", classes="info")
                 yield Static(id="legend", classes="info legend")
-                yield FilterBar(placeholder="filter: name, matrícula, role, or a status "
-                                "(tar, falta, fer…)", id="filter", classes="hidden filter")
+                yield FilterBar(placeholder="filter: name, matrícula, role, a status (tar, falta, "
+                                "fer…) or a count (faltas >= 3, presenças = 0)", id="filter",
+                                classes="hidden filter")
                 yield VimDataTable(id="grid", zebra_stripes=True)
         yield SeimeFooter()
 
@@ -464,9 +464,11 @@ class AttendanceScreen(SeimeScreen):
         meetings, rows = self.db.year_matrix(year, council)
         if self.only_absent:
             rows = [r for r in rows if r["absent"] or r["justified"]]
-        rows = [r for r in rows if self.matches(
-            r["employee"]["matricula"] or "externo", r["employee"]["name"],
-            r["employee"]["cargo"], *(self._status_words(c) for c in r["cells"]))]
+        conditions, _ = filters.parse(self.filter_text)
+        rows = [r for r in rows
+                if all(c.holds(r) for c in conditions) and self.matches(
+                    r["employee"]["matricula"] or "externo", r["employee"]["name"],
+                    r["employee"]["cargo"], *(self._status_words(c) for c in r["cells"]))]
         table = self.query_one(DataTable)
         table.clear(columns=True)
         table.cursor_type = "cell"
@@ -493,7 +495,9 @@ class AttendanceScreen(SeimeScreen):
             f"[b]{exporting.short_council(council or '')} {year}[/b] · {len(meetings)} meetings"
             f"{' · only absences' if self.only_absent else ''}"
             f"{f' · [b magenta]{late} {lc} to review[/]' if late else ''}"
-            f"{self._below_quorum(meetings)} ")
+            f"{self._below_quorum(meetings)}"
+            + (f" · [b]{' and '.join(map(str, conditions))}[/b]: {len(rows)} people"
+               if conditions else ""))
         self._legend()
 
     # -- single meeting ---------------------------------------------------
@@ -570,6 +574,10 @@ class AttendanceScreen(SeimeScreen):
                       f"{q['required']} required ({q['rule']}){extra}")
         else:
             quorum = ""
+        conditions, _ = filters.parse(self.filter_text)
+        if conditions:
+            warn += ("\n[dim]count conditions (faltas, presenças…) apply to the year grid: "
+                     "select the year in the tree[/]")
         self.query_one("#info", Static).update(
             f"{title}{quorum}\n"
             f"[b green]{counts['p']}[/] voz e voto · [b green]{counts['v']}[/] apenas voz"
