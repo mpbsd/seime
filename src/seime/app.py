@@ -21,7 +21,7 @@ from . import __version__, editing, exporting
 from .db import ABSENT, NOT_EXPECTED, PRESENT, PRESENT_VOICE, Database
 from .dialogs import ChoiceDialog, ConfirmDialog, ExportDialog, ImportDialog
 from .parsers import DocKind, ParseError, detect_kind, parse_attendance, parse_employees
-from .textutil import iso_to_br
+from .textutil import iso_to_br, normalize_name
 
 T = TypeVar("T")
 
@@ -45,8 +45,81 @@ def expand_paths(spec: str) -> list[Path]:
     return sorted(Path(x) for x in glob.glob(spec) if Path(x).is_file())
 
 
+class FilterBar(Input):
+    """The "/" filter of a screen (one line)."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(compact=True, **kw)
+        self.can_focus = False  # only while shown, so it never steals the focus
+
+    def show(self) -> None:
+        self.remove_class("hidden")
+        self.can_focus = True
+        self.focus()
+
+    def hide(self) -> None:
+        self.add_class("hidden")
+        self.can_focus = False
+
+
 class SeimeScreen(Screen):
-    """Screens follow the app's "show keys" state (toggled with ?)."""
+    """Base screen: follows the "show keys" state (?) and offers a "/" filter.
+
+    A screen yields ``FilterBar(id="filter")`` where the bar should appear and
+    implements :meth:`apply_filter`, using :meth:`matches` on each row.
+    Matching ignores accents and case; every word must match some field.
+    """
+
+    BINDINGS = [
+        Binding("slash", "filter", "Filter", show=False),
+        Binding("escape", "clear_filter", "Clear filter", show=False),
+    ]
+
+    @property
+    def filter_text(self) -> str:
+        bars = self.query(FilterBar)
+        return bars.first().value if bars else ""
+
+    def matches(self, *fields) -> bool:
+        words = normalize_name(self.filter_text).split()
+        if not words:
+            return True
+        hay = " ".join(normalize_name(str(f)) for f in fields if f)
+        return all(w in hay for w in words)
+
+    def apply_filter(self) -> None:  # overridden by each screen
+        pass
+
+    def _filter_target(self):
+        return self.query_one(DataTable)
+
+    def action_filter(self) -> None:
+        if self.maximized is not None:
+            self.minimize()  # the filter bar must be visible
+        self.query_one(FilterBar).show()
+
+    @on(Input.Changed, "FilterBar")
+    def _filter_changed(self) -> None:
+        self.apply_filter()
+
+    @on(Input.Submitted, "FilterBar")
+    def _filter_done(self) -> None:
+        bar = self.query_one(FilterBar)
+        if not bar.value:
+            bar.hide()
+        self._filter_target().focus()
+
+    def action_clear_filter(self) -> None:
+        bars = self.query(FilterBar)
+        if not bars:
+            return
+        bar = bars.first()
+        if bar.has_focus or bar.value:
+            had_focus = bar.has_focus
+            bar.value = ""
+            bar.hide()
+            if had_focus:
+                self._filter_target().focus()
 
     def on_screen_resume(self) -> None:
         """Keep the key panel open (or closed) when switching screens."""
@@ -72,14 +145,13 @@ class EmployeesScreen(SeimeScreen):
         Binding("m", "toggle_member", "Member ±", show=False),
         Binding("L", "link", "Link external", show=False),
         Binding("t", "toggle_all", "Show all", show=False),
-        Binding("slash", "search", "Search", show=False),
-        Binding("escape", "leave_search", show=False),
     ]
 
     show_all = False
 
     def compose(self) -> ComposeResult:
-        yield Input(placeholder="search name, matrícula, cargo…", id="search", classes="hidden")
+        yield FilterBar(placeholder="filter: name, matrícula, cargo, categoria…", id="filter",
+                        classes="hidden filter")
         yield VimDataTable(id="employees", cursor_type="row", zebra_stripes=True)
         yield Static(id="status", classes="statusline")
         yield Footer(compact=True, show_command_palette=False)
@@ -104,9 +176,11 @@ class EmployeesScreen(SeimeScreen):
     def refresh_table(self) -> None:
         table = self.query_one(DataTable)
         keep = self.current_id()
-        search = self.query_one("#search", Input).value
-        rows = self.db.employees(include_external=self.show_all,
-                                 include_inactive=self.show_all, search=search)
+        search = self.filter_text
+        rows = [e for e in self.db.employees(include_external=self.show_all,
+                                             include_inactive=self.show_all)
+                if self.matches(e["matricula"], e["name"], e["cargo"], e["categoria"],
+                                e["situacao"])]
         table.clear()
         for e in rows:
             external = e["matricula"] is None
@@ -124,7 +198,7 @@ class EmployeesScreen(SeimeScreen):
         self.query_one("#status", Static).update(
             f"[b]Employees[/b] · {len(rows)} shown of {total} active"
             f"{' · + externals and inactive' if self.show_all else ''}"
-            + (f" · filter: {search!r}" if search else "") + " ")
+            + (f" · filter: {search!r}" if search else ""))
 
     def current_id(self) -> int | None:
         table = self.query_one(DataTable)
@@ -140,30 +214,8 @@ class EmployeesScreen(SeimeScreen):
     def _row_selected(self) -> None:
         self.action_edit()
 
-    def action_search(self) -> None:
-        if self.maximized is not None:
-            self.minimize()  # the search box must be visible
-        inp = self.query_one("#search", Input)
-        inp.remove_class("hidden")
-        inp.focus()
-
-    @on(Input.Changed, "#search")
-    def _search_changed(self) -> None:
+    def apply_filter(self) -> None:
         self.refresh_table()
-
-    @on(Input.Submitted, "#search")
-    def _search_done(self) -> None:
-        inp = self.query_one("#search", Input)
-        if not inp.value:
-            inp.add_class("hidden")
-        self.query_one(DataTable).focus()
-
-    def action_leave_search(self) -> None:
-        inp = self.query_one("#search", Input)
-        if inp.has_focus:
-            inp.value = ""
-            inp.add_class("hidden")
-            self.query_one(DataTable).focus()
 
     def action_toggle_all(self) -> None:
         self.show_all = not self.show_all
@@ -257,6 +309,8 @@ class AttendanceScreen(SeimeScreen):
             with Vertical(id="detail"):
                 yield Static(id="info", classes="info")
                 yield Static(id="legend", classes="info legend")
+                yield FilterBar(placeholder="filter: name, matrícula, role, or a status "
+                                "(tar, falta, fer…)", id="filter", classes="hidden filter")
                 yield VimDataTable(id="grid", zebra_stripes=True)
         yield Footer(compact=True, show_command_palette=False)
 
@@ -333,6 +387,20 @@ class AttendanceScreen(SeimeScreen):
         day, _, hm = signed_at.partition("T")
         return f"{iso_to_br(day)} {hm}"
 
+    def _status_words(self, status: str) -> str:
+        """Words a status answers to in the filter (code and plain name)."""
+        names = {PRESENT: "P presente voto", PRESENT_VOICE: "V presente voz",
+                 ABSENT: "F falta ausente", NOT_EXPECTED: ""}
+        if status == self.db.late_code:
+            return f"{status} tardia late"
+        return names.get(status, f"{status} justificada")
+
+    def apply_filter(self) -> None:
+        self._redraw_keep_cursor()
+
+    def _filter_target(self):
+        return self.query_one("#grid", DataTable)
+
     def _legend(self) -> None:
         """Symbols and rules, shown together with the keys (?)."""
         lc = self.db.late_code
@@ -396,6 +464,9 @@ class AttendanceScreen(SeimeScreen):
         meetings, rows = self.db.year_matrix(year, council)
         if self.only_absent:
             rows = [r for r in rows if r["absent"] or r["justified"]]
+        rows = [r for r in rows if self.matches(
+            r["employee"]["matricula"] or "externo", r["employee"]["name"],
+            r["employee"]["cargo"], *(self._status_words(c) for c in r["cells"]))]
         table = self.query_one(DataTable)
         table.clear(columns=True)
         table.cursor_type = "cell"
@@ -441,6 +512,10 @@ class AttendanceScreen(SeimeScreen):
             counts[key] += 1
         if self.only_absent:
             rows = [r for r in rows if r["status"] not in (PRESENT, PRESENT_VOICE)]
+        rows = [r for r in rows if self.matches(
+            r["employee"]["matricula"] or "externo", r["employee"]["name"],
+            r["role"] or r["employee"]["cargo"], self._status_words(r["status"]),
+            r["note"], self._signed(r["signed_at"]))]
         codes = {c["code"]: c["description"] for c in self.db.codes()}
         lc = self.db.late_code
         table = self.query_one(DataTable)
@@ -587,7 +662,7 @@ class AttendanceScreen(SeimeScreen):
         if self.meeting_id is not None:
             self.show_meeting(self.meeting_id)
         elif self.year is not None:
-            self.show_year(self.year)
+            self.show_year(self.year, self.council)
         table.move_cursor(row=coord.row, column=coord.column)
 
     def action_edit_meeting(self) -> None:
@@ -636,8 +711,10 @@ class CodesScreen(SeimeScreen):
     BINDINGS = [Binding("e", "edit", "Edit codes", show=False)]
 
     def compose(self) -> ComposeResult:
-        yield Static("[b]Justification codes[/b] · e: edit the list in your editor ",
+        yield Static("[b]Justification codes[/b] · e: edit the list in your editor",
                      classes="info")
+        yield FilterBar(placeholder="filter: code or description", id="filter",
+                        classes="hidden filter")
         yield VimDataTable(id="codes", cursor_type="row", zebra_stripes=True)
         yield Footer(compact=True, show_command_palette=False)
 
@@ -651,6 +728,7 @@ class CodesScreen(SeimeScreen):
         table.add_column("Descrição", key="desc")
         table.add_column("Em uso", key="used")
         self.refresh_table()
+        table.focus()
 
     def on_screen_resume(self) -> None:
         super().on_screen_resume()
@@ -662,8 +740,13 @@ class CodesScreen(SeimeScreen):
         used = dict(self.db.conn.execute(
             "SELECT code, COUNT(*) FROM justifications GROUP BY code").fetchall())
         for c in self.db.codes():
+            if not self.matches(c["code"], c["description"]):
+                continue
             table.add_row(Text(c["code"], style="bold yellow"), c["description"],
                           used.get(c["code"], 0), key=c["code"])
+
+    def apply_filter(self) -> None:
+        self.refresh_table()
 
     @on(DataTable.RowSelected)
     def _selected(self) -> None:

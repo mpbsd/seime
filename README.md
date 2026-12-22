@@ -69,7 +69,7 @@ Navigation follows vim everywhere: no command uses `h` `j` `k` `l`.
 | `g` `G`                                       | first / last row                                                                                                                                    |
 | `Ctrl+D` `Ctrl+U` · `Ctrl+F` `Ctrl+B`         | half page / page down and up                                                                                                                        |
 | `0` `$`                                       | first / last column                                                                                                                                 |
-| `/` · `Esc`                                   | search · clear the search and go back to the table                                                                                                  |
+| `/` · `Esc`                                   | filter the rows (see *Filtering* below) · clear the filter and go back to the table                                                                 |
 | `z` · `Esc`                                   | maximize the focused pane (table, grid or tree) · restore it; with the attendance grid maximized, `h`/`l` hand the full screen to the tree and back |
 
 | Everywhere  |                                                                                                                                             |
@@ -121,6 +121,20 @@ Default codes:
 * `OUT` outro.
 
 Change them to whatever the council adopts.
+
+### Filtering
+
+`/` filters the rows of the screen you are on, as you type:
+
+* **Employees** — name, matrícula, cargo, categoria, situação;
+* **Attendance** — the people in the year grid or in a meeting's roster, by
+  name, matrícula or role, and by status: `tar` (late signatures), `falta`,
+  `presente`, `voz`, or a justification code such as `fer`;
+* **Codes** — code or description.
+
+Matching ignores accents and case, and every word must match: `ana falta`
+shows only Ana's absences. `Enter` keeps the filter and returns to the table;
+`Esc` clears it.
 
 ### Command line
 

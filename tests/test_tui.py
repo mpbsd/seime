@@ -126,9 +126,35 @@ async def test_navigation_and_justify(tmp_path):
         await pilot.press("h", "h", "h")
         assert tree.has_focus
 
+        # "/" filters the attendance grid too: by name, or by a status word
+        await pilot.press("slash", *"joao")
+        await pilot.pause()
+        assert grid.row_count == 1
+        await pilot.press("escape")
+        await pilot.pause()
+        assert grid.row_count == 3 and grid.has_focus
+        # João's absence was justified with FER above: "fer" finds him, "falta" nobody
+        await pilot.press("slash", *"fer", "enter")  # Enter keeps the filter
+        await pilot.pause()
+        assert grid.row_count == 1 and grid.has_focus
+        await pilot.press("escape")  # Esc from the table clears a kept filter
+        await pilot.pause()
+        assert grid.row_count == 3
+        await pilot.press("slash", *"falta")
+        await pilot.pause()
+        assert grid.row_count == 0
+        await pilot.press("escape")
+
         await pilot.press("3")
         await pilot.pause()
-        assert app.screen.query_one(DataTable).row_count >= 7
+        codes = app.screen.query_one(DataTable)
+        assert codes.row_count >= 7
+        await pilot.press("slash", *"ferias")
+        await pilot.pause()
+        assert codes.row_count == 1  # matches "Férias" without the accent
+        await pilot.press("escape")
+        await pilot.pause()
+        assert codes.row_count >= 7
 
         await pilot.press("a")
         await pilot.pause()

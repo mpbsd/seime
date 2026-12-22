@@ -18,8 +18,7 @@ Screen.-keys .legend {
     color: $text-muted;
 }
 
-#search {
-    dock: top;
+.filter {
     margin: 0 1;
 }
 
