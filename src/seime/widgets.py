@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from textual.binding import Binding
+from textual.containers import HorizontalGroup
 from textual.message import Message
-from textual.widgets import DataTable, Tree
+from textual.widgets import DataTable, Footer, Tree
+from textual.widgets._footer import FooterKey
 
 # Shared motions, hidden from the footer (they are documented in the README
 # and in the help line of each screen).
@@ -109,3 +111,24 @@ class VimTree(Tree):
 
     def action_half_page_up(self) -> None:
         self.cursor_line = max(0, self.cursor_line - max(1, self.size.height // 2))
+
+
+class SeimeFooter(Footer):
+    """Footer with the screen keys on the left and ``? Keys  q Quit`` on the right."""
+
+    RIGHT_KEYS = ("question_mark", "q")
+
+    def __init__(self) -> None:
+        super().__init__(compact=True, show_command_palette=False)
+
+    def compose(self):
+        right = []
+        for widget in super().compose():
+            if isinstance(widget, FooterKey) and widget.key in self.RIGHT_KEYS:
+                right.append(widget)
+            else:
+                yield widget
+        if right:
+            right.sort(key=lambda w: self.RIGHT_KEYS.index(w.key))
+            with HorizontalGroup(classes="right-keys"):
+                yield from right

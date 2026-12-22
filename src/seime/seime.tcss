@@ -4,6 +4,12 @@
     display: none;
 }
 
+/* Bottom bar: screen keys on the left, "? Keys  q Quit" on the right. */
+SeimeFooter .right-keys {
+    dock: right;
+    width: auto;
+}
+
 /* Minimal by default: the legends appear only while the key panel is open
    ("?" or Ctrl+P → Keys add the class -keys to the screen). */
 .legend {

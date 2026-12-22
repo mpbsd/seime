@@ -15,7 +15,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Input, Static, Tree
 
-from .widgets import VimDataTable, VimTree
+from .widgets import SeimeFooter, VimDataTable, VimTree
 
 from . import __version__, editing, exporting
 from .db import ABSENT, NOT_EXPECTED, PRESENT, PRESENT_VOICE, Database
@@ -154,7 +154,7 @@ class EmployeesScreen(SeimeScreen):
                         classes="hidden filter")
         yield VimDataTable(id="employees", cursor_type="row", zebra_stripes=True)
         yield Static(id="status", classes="statusline")
-        yield Footer(compact=True, show_command_palette=False)
+        yield SeimeFooter()
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
@@ -312,7 +312,7 @@ class AttendanceScreen(SeimeScreen):
                 yield FilterBar(placeholder="filter: name, matrícula, role, or a status "
                                 "(tar, falta, fer…)", id="filter", classes="hidden filter")
                 yield VimDataTable(id="grid", zebra_stripes=True)
-        yield Footer(compact=True, show_command_palette=False)
+        yield SeimeFooter()
 
     @property
     def db(self) -> Database:
@@ -716,7 +716,7 @@ class CodesScreen(SeimeScreen):
         yield FilterBar(placeholder="filter: code or description", id="filter",
                         classes="hidden filter")
         yield VimDataTable(id="codes", cursor_type="row", zebra_stripes=True)
-        yield Footer(compact=True, show_command_palette=False)
+        yield SeimeFooter()
 
     @property
     def db(self) -> Database:
